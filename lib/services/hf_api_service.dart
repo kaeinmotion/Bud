@@ -6,8 +6,9 @@ class HfApiService {
   static const _maxBytes = 5 * 1024 * 1024 * 1024; // 5 GB
 
   Dio _buildDio({String? hfToken}) => Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 10),
+        connectTimeout: const Duration(seconds: 15),
         receiveTimeout: const Duration(seconds: 30),
+        sendTimeout: const Duration(seconds: 15),
         headers: hfToken != null
             ? {'Authorization': 'Bearer $hfToken'}
             : null,
