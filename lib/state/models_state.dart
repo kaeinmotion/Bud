@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/local_model.dart';
 import '../services/bud_storage.dart';
+import '../services/device_service.dart';
 import '../services/llm_service.dart';
 import '../services/model_downloader.dart';
 import '../services/hf_api_service.dart';
@@ -13,6 +14,7 @@ class ModelsState extends ChangeNotifier {
   final SettingsState _settings;
   final ModelDownloader _downloader = ModelDownloader();
   final HfApiService _api = HfApiService();
+  final DeviceService _deviceService = DeviceService();
 
   List<LocalModel> _localModels = [];
   String? _loadedPath;
@@ -21,6 +23,9 @@ class ModelsState extends ChangeNotifier {
   String? _activeDownloadModelId;
   bool _isLoading = false;
   String? _error;
+
+  // Per-model compatibility cache: hfRepoId → DeviceCompat
+  final Map<String, DeviceCompat> _compatCache = {};
 
   ModelsState(this._llmService, this._settings);
 
@@ -32,12 +37,24 @@ class ModelsState extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get error => _error;
 
+  DeviceCompat compatFor(String hfRepoId) =>
+      _compatCache[hfRepoId] ?? DeviceCompat.compatible();
+
   Future<void> init() async {
     _localModels = await _readPersistedModels();
     notifyListeners();
   }
 
-  Future<void> downloadBestVariant(String modelId, {String? modelName}) async {
+  /// Pre-populate the compat cache for a model. Called from the UI once per card.
+  Future<void> checkCompatibility(String hfRepoId, int approxSizeBytes) async {
+    if (_compatCache.containsKey(hfRepoId)) return;
+    final result = await _deviceService.check(approxSizeBytes);
+    _compatCache[hfRepoId] = result;
+    notifyListeners();
+  }
+
+  Future<void> downloadBestVariant(String modelId,
+      {String? modelName, int? approxSizeBytes}) async {
     _error = null;
     _isLoading = true;
     notifyListeners();
@@ -50,6 +67,15 @@ class ModelsState extends ChangeNotifier {
         notifyListeners();
         return;
       }
+
+      // Pre-flight storage check using actual file size from HF API.
+      final compat = await _deviceService.check(file.size);
+      if (!compat.canDownload) {
+        _error = compat.storageReason ?? 'Not enough storage.';
+        notifyListeners();
+        return;
+      }
+
       await downloadModel(
         modelId: modelId,
         filename: file.filename,
@@ -156,6 +182,17 @@ class ModelsState extends ChangeNotifier {
     return success;
   }
 
+  /// Called by LifecycleObserver when app resumes after autoOffload unloaded the model.
+  Future<void> reloadLastModel() async {
+    if (_loadedPath == null) return;
+    final path = _loadedPath!;
+    final local = _localModels.firstWhere(
+      (m) => m.localPath == path,
+      orElse: () => _localModels.first,
+    );
+    await loadModel(local);
+  }
+
   Future<void> deleteModel(LocalModel model) async {
     final file = File(model.localPath);
     if (await file.exists()) await file.delete();
@@ -224,7 +261,7 @@ class ModelsState extends ChangeNotifier {
       final result = <LocalModel>[];
       var changed = false;
       for (final m in models) {
-        if (File(m.localPath).existsSync()) {
+        if (await File(m.localPath).exists()) {
           result.add(m);
         } else {
           final newPath = await BudStorage.findModel(m.filename);
