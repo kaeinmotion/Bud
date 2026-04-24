@@ -11,6 +11,7 @@ import '../app/constants.dart';
 import '../models/hf_model.dart';
 import '../models/local_model.dart';
 import '../services/hf_api_service.dart';
+import '../services/remote_llm_service.dart';
 import '../state/models_state.dart';
 import '../state/settings_state.dart';
 import '../widgets/app_drawer.dart';
@@ -343,130 +344,159 @@ class _ModelCard extends StatelessWidget {
         final isDownloaded = state.isDownloaded(model.hfRepoId);
         final isActive = state.isActive(model.hfRepoId);
         final dl = isDownloading ? state.activeDownload : null;
+        final compat = state.compatFor(model.hfRepoId);
+
+        // Trigger compat check once per card (cached in state).
+        if (!isDownloaded) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            state.checkCompatibility(model.hfRepoId, model.approxSizeBytes);
+          });
+        }
 
         return GestureDetector(
           onTap: () => _showDetails(context),
           child: FloatingCard(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  // Provider logo
-                  SvgPicture.asset(prov.svgAsset, width: 48, height: 48),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                model.name,
-                                style: GoogleFonts.poppins(
-                                  color: c.textPrimary,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    SvgPicture.asset(prov.svgAsset, width: 48, height: 48),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  model.name,
+                                  style: GoogleFonts.poppins(
+                                    color: c.textPrimary,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: c.surfaceHigh,
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(color: c.border),
-                              ),
-                              child: Text(
-                                model.approxSize,
-                                style: GoogleFonts.poppins(
-                                  color: c.textMuted,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w500,
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: c.surfaceHigh,
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(color: c.border),
+                                ),
+                                child: Text(
+                                  model.approxSize,
+                                  style: GoogleFonts.poppins(
+                                    color: c.textMuted,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          model.tagline,
-                          style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          prov.providerName,
-                          style: GoogleFonts.poppins(
-                            color: prov.labelColor,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w500,
+                            ],
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 2),
+                          Text(
+                            model.tagline,
+                            style:
+                                GoogleFonts.poppins(color: c.textMuted, fontSize: 12),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            prov.providerName,
+                            style: GoogleFonts.poppins(
+                              color: prov.labelColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
+                  ],
+                ),
+                // Compatibility banners
+                if (!isDownloaded && !compat.hasStorage &&
+                    compat.storageReason != null) ...[
+                  const SizedBox(height: 8),
+                  _CompatBanner(
+                    message: compat.storageReason!,
+                    color: BudsColors.error,
+                  ),
+                ] else if (!isDownloaded && compat.isRiskyForRam) ...[
+                  const SizedBox(height: 8),
+                  const _CompatBanner(
+                    message: 'Large model — may exceed device RAM on this iPhone',
+                    color: Color(0xFFF39C12),
                   ),
                 ],
-              ),
-              if (isDownloading && dl != null) ...[
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: LinearProgressIndicator(
-                          value: dl.fraction,
-                          backgroundColor: c.border,
-                          color: BudsColors.primary,
-                          minHeight: 4,
+                if (isDownloading && dl != null) ...[
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: dl.fraction,
+                            backgroundColor: c.border,
+                            color: BudsColors.primary,
+                            minHeight: 4,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      '${(dl.fraction * 100).toStringAsFixed(0)}%',
-                      style: GoogleFonts.poppins(color: c.textMuted, fontSize: 11),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: state.cancelDownload,
-                      child: const HugeIcon(
-                        icon: HugeIcons.strokeRoundedCancel01,
-                        color: BudsColors.error,
-                        size: 18,
+                      const SizedBox(width: 10),
+                      Text(
+                        '${(dl.fraction * 100).toStringAsFixed(0)}%',
+                        style: GoogleFonts.poppins(color: c.textMuted, fontSize: 11),
                       ),
-                    ),
-                  ],
-                ),
-              ] else ...[
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    if (isActive)
-                      const _Chip(label: 'Active', color: BudsColors.success)
-                    else if (isDownloaded)
-                      _ActionButton(
-                        label: 'Load',
-                        icon: HugeIcons.strokeRoundedCpu,
-                        onTap: () => _load(context, state),
-                      )
-                    else
-                      _ActionButton(
-                        label: 'Download',
-                        icon: HugeIcons.strokeRoundedDownload01,
-                        onTap: state.activeDownload != null
-                            ? null
-                            : () => state.downloadBestVariant(model.hfRepoId, modelName: model.name),
+                      const SizedBox(width: 8),
+                      GestureDetector(
+                        onTap: state.cancelDownload,
+                        child: const HugeIcon(
+                          icon: HugeIcons.strokeRoundedCancel01,
+                          color: BudsColors.error,
+                          size: 18,
+                        ),
                       ),
-                  ],
-                ),
+                    ],
+                  ),
+                ] else ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      if (isActive)
+                        const _Chip(label: 'Active', color: BudsColors.success)
+                      else if (isDownloaded)
+                        _ActionButton(
+                          label: 'Load',
+                          icon: HugeIcons.strokeRoundedCpu,
+                          onTap: () => _load(context, state),
+                        )
+                      else
+                        _ActionButton(
+                          label: 'Download',
+                          icon: HugeIcons.strokeRoundedDownload01,
+                          onTap: (state.activeDownload != null ||
+                                  !compat.canDownload)
+                              ? null
+                              : () => state.downloadBestVariant(
+                                    model.hfRepoId,
+                                    modelName: model.name,
+                                    approxSizeBytes: model.approxSizeBytes,
+                                  ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
-            ],
-          ),
+            ),
           ),
         );
       },
@@ -647,6 +677,41 @@ class _DetailRow extends StatelessWidget {
           Expanded(
             child: Text(value,
                 style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompatBanner extends StatelessWidget {
+  final String message;
+  final Color color;
+  const _CompatBanner({required this.message, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          HugeIcon(
+            icon: HugeIcons.strokeRoundedAlert02,
+            color: color,
+            size: 14,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              message,
+              style: GoogleFonts.poppins(color: color, fontSize: 11),
+            ),
           ),
         ],
       ),
@@ -1540,6 +1605,15 @@ class _RemoteModelSheet extends StatefulWidget {
 
 class _RemoteModelSheetState extends State<_RemoteModelSheet> {
   final _ctrl = TextEditingController();
+  bool _testing = false;
+  bool? _connected;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = context.read<SettingsState>().remoteModelAddress;
+    if (existing != null) _ctrl.text = existing;
+  }
 
   @override
   void dispose() {
@@ -1547,8 +1621,23 @@ class _RemoteModelSheetState extends State<_RemoteModelSheet> {
     super.dispose();
   }
 
+  Future<void> _test() async {
+    final addr = _ctrl.text.trim();
+    if (addr.isEmpty) return;
+    setState(() {
+      _testing = true;
+      _connected = null;
+    });
+    final ok = await RemoteLlmService().testConnection(addr);
+    if (mounted) setState(() {
+      _testing = false;
+      _connected = ok;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(
           20, 16, 20, MediaQuery.of(context).viewInsets.bottom + 32),
@@ -1561,7 +1650,7 @@ class _RemoteModelSheetState extends State<_RemoteModelSheet> {
               width: 36,
               height: 4,
               decoration: BoxDecoration(
-                color: BudsColors.of(context).border,
+                color: c.border,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
@@ -1569,40 +1658,82 @@ class _RemoteModelSheetState extends State<_RemoteModelSheet> {
           const SizedBox(height: 16),
           Text('Remote Model',
               style: GoogleFonts.poppins(
-                  color: BudsColors.of(context).textPrimary,
+                  color: c.textPrimary,
                   fontSize: 16,
                   fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
-          Text('Enter the IP:port of a device on the same network.',
-              style: GoogleFonts.poppins(
-                  color: BudsColors.of(context).textMuted, fontSize: 12)),
+          Text('Connect to a llama.cpp server on your network.',
+              style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12)),
           const SizedBox(height: 16),
           TextField(
             controller: _ctrl,
             keyboardType: TextInputType.url,
-            style: GoogleFonts.poppins(
-                color: BudsColors.of(context).textPrimary, fontSize: 14),
+            onChanged: (_) => setState(() => _connected = null),
+            style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 14),
             decoration: const InputDecoration(hintText: '192.168.1.10:8080'),
           ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: () {
-                final addr = _ctrl.text.trim();
-                if (addr.isEmpty) return;
-                context.read<SettingsState>()
-                    .set((s) => s.remoteModelAddress = addr);
-                Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Remote model saved: $addr'),
-                    backgroundColor: BudsColors.success,
+          const SizedBox(height: 12),
+          if (_connected != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  HugeIcon(
+                    icon: _connected!
+                        ? HugeIcons.strokeRoundedTick01
+                        : HugeIcons.strokeRoundedAlert02,
+                    color: _connected! ? BudsColors.success : BudsColors.error,
+                    size: 16,
                   ),
-                );
-              },
-              child: const Text('Save'),
+                  const SizedBox(width: 6),
+                  Text(
+                    _connected!
+                        ? 'Server reachable'
+                        : 'Could not reach server',
+                    style: GoogleFonts.poppins(
+                      color:
+                          _connected! ? BudsColors.success : BudsColors.error,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
             ),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _testing ? null : _test,
+                  child: _testing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Test Connection'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  onPressed: () {
+                    final addr = _ctrl.text.trim();
+                    if (addr.isEmpty) return;
+                    context
+                        .read<SettingsState>()
+                        .set((s) => s.remoteModelAddress = addr);
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Remote model saved: $addr'),
+                        backgroundColor: BudsColors.success,
+                      ),
+                    );
+                  },
+                  child: const Text('Save'),
+                ),
+              ),
+            ],
           ),
         ],
       ),
