@@ -14,8 +14,12 @@ class DownloadProgress {
 }
 
 class ModelDownloader {
+  static const _maxRetries = 3;
+  static const _retryDelay = Duration(seconds: 2);
+
   final Dio _dio = Dio();
   CancelToken? _cancelToken;
+  bool _cancelled = false;
 
   Stream<DownloadProgress> download({
     required String url,
@@ -32,10 +36,31 @@ class ModelDownloader {
       savePath = '${otherDir.path}/$filename';
     }
 
+    _cancelled = false;
     _cancelToken = CancelToken();
 
+    int attempt = 0;
+    while (attempt < _maxRetries) {
+      try {
+        yield* _attemptDownload(url: url, savePath: savePath);
+        return;
+      } on DioException catch (e) {
+        if (_cancelled || e.type == DioExceptionType.cancel) return;
+        attempt++;
+        if (attempt >= _maxRetries) rethrow;
+        await Future.delayed(_retryDelay * attempt);
+        _cancelToken = CancelToken();
+      }
+    }
+  }
+
+  Stream<DownloadProgress> _attemptDownload({
+    required String url,
+    required String savePath,
+  }) async* {
     final existingFile = File(savePath);
-    final resumeFrom = existingFile.existsSync() ? existingFile.lengthSync() : 0;
+    final resumeFrom =
+        existingFile.existsSync() ? existingFile.lengthSync() : 0;
 
     final headers = <String, dynamic>{};
     if (resumeFrom > 0) headers['Range'] = 'bytes=$resumeFrom-';
@@ -52,7 +77,8 @@ class ModelDownloader {
     int totalBytes;
     if (response.statusCode == 206) {
       final range = response.headers.value('content-range') ?? '';
-      final total = range.contains('/') ? int.tryParse(range.split('/').last) : null;
+      final total =
+          range.contains('/') ? int.tryParse(range.split('/').last) : null;
       totalBytes = total ?? 0;
     } else {
       totalBytes = int.tryParse(
@@ -73,10 +99,17 @@ class ModelDownloader {
         received += chunk.length;
         yield DownloadProgress(received: received, total: totalBytes);
       }
-    } finally {
+    } catch (e) {
       await sink.close();
+      // On cancel: delete partial file so next attempt starts fresh.
+      // On transient network error: keep partial file for resume on retry.
+      if (_cancelled && existingFile.existsSync()) {
+        await existingFile.delete();
+      }
+      rethrow;
     }
 
+    await sink.close();
     yield DownloadProgress(received: received, total: received);
   }
 
@@ -86,6 +119,7 @@ class ModelDownloader {
   }
 
   void cancel() {
+    _cancelled = true;
     _cancelToken?.cancel('cancelled');
     _cancelToken = null;
   }
