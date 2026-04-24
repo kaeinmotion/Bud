@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/llm_service.dart';
+import '../services/remote_llm_service.dart';
 
 enum MessageRole { user, assistant }
 
@@ -22,10 +23,7 @@ class ChatMessage {
         isStreaming: isStreaming ?? this.isStreaming,
       );
 
-  Map<String, dynamic> toJson() => {
-        'role': role.name,
-        'content': content,
-      };
+  Map<String, dynamic> toJson() => {'role': role.name, 'content': content};
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
         role: MessageRole.values.byName(j['role'] as String),
@@ -59,18 +57,23 @@ class ChatConversation {
         title: j['title'] as String,
         createdAt: DateTime.parse(j['createdAt'] as String),
         messages: (j['messages'] as List)
-            .map((m) => ChatMessage.fromJson(Map<String, dynamic>.from(m as Map)))
+            .map((m) =>
+                ChatMessage.fromJson(Map<String, dynamic>.from(m as Map)))
             .toList(),
       );
 }
 
 class ChatState extends ChangeNotifier {
   final LlmService _llmService;
+  final RemoteLlmService _remoteLlmService = RemoteLlmService();
 
   final List<ChatMessage> _messages = [];
   List<ChatConversation> _history = [];
   bool _isGenerating = false;
   String? _error;
+
+  // Set by ChatScreen from SettingsState when a remote address is configured.
+  String? remoteAddress;
 
   ChatState(this._llmService) {
     _loadHistory();
@@ -80,6 +83,9 @@ class ChatState extends ChangeNotifier {
   List<ChatConversation> get history => List.unmodifiable(_history);
   bool get isGenerating => _isGenerating;
   String? get error => _error;
+
+  bool get isUsingRemote =>
+      !_llmService.isLoaded && remoteAddress != null && remoteAddress!.isNotEmpty;
 
   Future<void> sendMessage(String text) async {
     final prompt = text.trim();
@@ -95,14 +101,18 @@ class ChatState extends ChangeNotifier {
     final buffer = StringBuffer();
 
     try {
-      await for (final token in _llmService.chat(prompt)) {
+      final tokenStream = isUsingRemote
+          ? _remoteLlmService.chat(prompt, remoteAddress!)
+          : _llmService.chat(prompt);
+
+      await for (final token in tokenStream) {
         buffer.write(token);
         _messages[_messages.length - 1] =
             _messages.last.copyWith(content: buffer.toString());
         notifyListeners();
       }
     } catch (e) {
-      _error = e.toString();
+      _error = e.toString().replaceFirst('Exception: ', '');
     }
 
     _messages[_messages.length - 1] =
@@ -111,19 +121,20 @@ class ChatState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void dismissError() {
+    _error = null;
+    notifyListeners();
+  }
+
   void clear() {
-    if (_messages.isNotEmpty) {
-      _saveCurrentConversation();
-    }
+    if (_messages.isNotEmpty) _saveCurrentConversation();
     _messages.clear();
     _error = null;
     notifyListeners();
   }
 
   void loadConversation(ChatConversation conv) {
-    if (_messages.isNotEmpty) {
-      _saveCurrentConversation();
-    }
+    if (_messages.isNotEmpty) _saveCurrentConversation();
     _messages.clear();
     _messages.addAll(conv.messages);
     _error = null;
@@ -164,8 +175,8 @@ class ChatState extends ChangeNotifier {
       if (raw == null) return;
       final list = jsonDecode(raw) as List;
       _history = list
-          .map((e) =>
-              ChatConversation.fromJson(Map<String, dynamic>.from(e as Map)))
+          .map((e) => ChatConversation.fromJson(
+              Map<String, dynamic>.from(e as Map)))
           .toList();
       notifyListeners();
     } catch (_) {}
@@ -174,8 +185,8 @@ class ChatState extends ChangeNotifier {
   Future<void> _persistHistory() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-          'chat_history', jsonEncode(_history.map((c) => c.toJson()).toList()));
+      await prefs.setString('chat_history',
+          jsonEncode(_history.map((c) => c.toJson()).toList()));
     } catch (_) {}
   }
 }
