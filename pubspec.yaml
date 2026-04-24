@@ -1,0 +1,39 @@
+name: buds
+description: Offline AI assistant — chat with local LLMs on your device.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.2.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_llama:
+    path: packages/flutter_llama
+  dio: ^5.4.0
+  path_provider: ^2.1.3
+  provider: ^6.1.2
+  hugeicons: ^1.1.6
+  google_fonts: ^6.2.1
+  shared_preferences: ^2.3.2
+  file_picker: ^8.1.2
+  share_plus: ^10.0.0
+  flutter_svg: ^2.0.10+1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/logo.svg
+    - assets/olight.svg
+    - assets/odark.svg
+    - assets/hf_logo.svg
+    - assets/google.svg
+    - assets/meta.svg
+    - assets/microsoft.svg
+    - assets/alibaba.svg
