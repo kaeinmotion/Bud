@@ -25,6 +25,7 @@ class BudsApp extends StatefulWidget {
 
 class _BudsAppState extends State<BudsApp> {
   late final LlmService _llmService;
+  late final ModelsState _modelsState;
   late final LifecycleObserver _lifecycleObserver;
   final SettingsState _settings = SettingsState();
 
@@ -32,7 +33,8 @@ class _BudsAppState extends State<BudsApp> {
   void initState() {
     super.initState();
     _llmService = LlmService();
-    _lifecycleObserver = LifecycleObserver(_llmService, _settings);
+    _modelsState = ModelsState(_llmService, _settings)..init();
+    _lifecycleObserver = LifecycleObserver(_llmService, _modelsState, _settings);
     _settings.load();
   }
 
@@ -47,9 +49,7 @@ class _BudsAppState extends State<BudsApp> {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider<SettingsState>.value(value: _settings),
-        ChangeNotifierProvider(
-          create: (_) => ModelsState(_llmService, _settings)..init(),
-        ),
+        ChangeNotifierProvider<ModelsState>.value(value: _modelsState),
         ChangeNotifierProvider(
           create: (_) => ChatState(_llmService),
         ),

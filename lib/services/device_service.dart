@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:disk_space/disk_space.dart';
+import 'package:flutter_llama/flutter_llama.dart';
 
 class DeviceCompat {
   final bool hasStorage;
@@ -25,6 +26,21 @@ class DeviceCompat {
   }
 }
 
+/// Device-tuned settings computed from hardware RAM + CPU count.
+class OptimalSettings {
+  final String computeBackend;
+  final int gpuLayers;
+  final int contextSize;
+  final int cpuThreads;
+
+  const OptimalSettings({
+    required this.computeBackend,
+    required this.gpuLayers,
+    required this.contextSize,
+    required this.cpuThreads,
+  });
+}
+
 class DeviceService {
   static const _iosRamWarnBytes = 1500 * 1024 * 1024;
   static const _storageFactor = 1.25;
@@ -38,16 +54,52 @@ class DeviceService {
     final storageReason = hasStorage
         ? null
         : freeBytes != null
-            ? 'Need ${DeviceCompat.fmt(required)}, only ${DeviceCompat.fmt(freeBytes)} free'
-            : 'Could not read free storage';
+            ? 'Needs ${DeviceCompat.fmt(required)}, ${DeviceCompat.fmt(freeBytes)} free'
+            : 'Storage unavailable';
 
-    final isRiskyForRam =
-        Platform.isIOS && modelSizeBytes > _iosRamWarnBytes;
+    final isRiskyForRam = Platform.isIOS && modelSizeBytes > _iosRamWarnBytes;
 
     return DeviceCompat(
       hasStorage: hasStorage,
       isRiskyForRam: isRiskyForRam,
       storageReason: storageReason,
     );
+  }
+
+  /// Returns hardware-tuned settings. Called once on first install.
+  ///
+  /// RAM tiers (Apple device mapping):
+  ///   < 3 GB — old devices (A9/A10): CPU only, minimal context
+  ///   3–4 GB — iPhone 11/12 mini: Metal, 512 context
+  ///   4–6 GB — iPhone 12/13/14: Metal, 1024 context
+  ///   6–8 GB — iPhone 14 Pro/15: Metal, 2048 context
+  ///   ≥ 8 GB — iPhone 15 Pro/16 Pro/iPad Pro: Metal, 4096 context
+  Future<OptimalSettings> getOptimalSettings() async {
+    if (!Platform.isIOS) {
+      return const OptimalSettings(
+        computeBackend: 'auto', gpuLayers: 0, contextSize: 4096, cpuThreads: 4);
+    }
+
+    final caps = await FlutterLlama.instance.getDeviceCapabilities();
+    final ramGB = caps.totalRamBytes / (1024 * 1024 * 1024);
+    // Leave headroom for OS + model weights; use at most 6 CPU threads.
+    final threads = caps.cpuCount.clamp(2, 6);
+
+    if (ramGB < 3) {
+      return OptimalSettings(
+        computeBackend: 'cpu', gpuLayers: 0, contextSize: 512, cpuThreads: threads);
+    } else if (ramGB < 4) {
+      return OptimalSettings(
+        computeBackend: 'metal', gpuLayers: 99, contextSize: 512, cpuThreads: threads);
+    } else if (ramGB < 6) {
+      return OptimalSettings(
+        computeBackend: 'metal', gpuLayers: 99, contextSize: 1024, cpuThreads: threads);
+    } else if (ramGB < 8) {
+      return OptimalSettings(
+        computeBackend: 'metal', gpuLayers: 99, contextSize: 2048, cpuThreads: threads);
+    } else {
+      return OptimalSettings(
+        computeBackend: 'metal', gpuLayers: 99, contextSize: 4096, cpuThreads: threads);
+    }
   }
 }

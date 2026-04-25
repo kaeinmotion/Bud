@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
@@ -8,14 +9,46 @@ import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import '../app/colors.dart';
 import '../app/constants.dart';
+import '../services/bud_storage.dart';
 import '../state/chat_state.dart';
 import '../state/settings_state.dart';
 import '../widgets/app_drawer.dart';
 import '../widgets/floating_card.dart';
 import '../widgets/gradient_scaffold.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late final TextEditingController _contextCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    final s = context.read<SettingsState>();
+    _contextCtrl = TextEditingController(text: s.contextSize.toString());
+  }
+
+  @override
+  void dispose() {
+    _contextCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save(BuildContext ctx, SettingsState s) async {
+    final n = int.tryParse(_contextCtrl.text);
+    if (n != null && n > 0) s.set((x) => x.contextSize = n);
+    await s.save();
+    if (ctx.mounted) {
+      ScaffoldMessenger.of(ctx).showSnackBar(
+        const SnackBar(content: Text('Settings saved')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -37,13 +70,13 @@ class SettingsScreen extends StatelessWidget {
       ),
       drawer: const AppDrawer(active: DrawerItem.settings),
       body: Consumer<SettingsState>(
-        builder: (_, s, __) => ListView(
+        builder: (ctx, s, __) => ListView(
           padding: EdgeInsets.only(
               top: MediaQuery.of(context).padding.top + kToolbarHeight + 8,
               bottom: 40),
           children: [
             const _SectionHeader('Model Init'),
-            _ModelInitSection(s),
+            _ModelInitSection(s, _contextCtrl),
             const _SectionHeader('Advanced'),
             _AdvancedSection(s),
             const _SectionHeader('Memory'),
@@ -58,6 +91,45 @@ class SettingsScreen extends StatelessWidget {
             _CacheSection(),
             const _SectionHeader('Export'),
             _ExportSection(),
+            if (!kReleaseMode) const _SectionHeader('Debug'),
+            if (!kReleaseMode) _DebugLogSection(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  icon: const HugeIcon(
+                    icon: HugeIcons.strokeRoundedRefresh,
+                    color: Colors.white,
+                    size: 18,
+                  ),
+                  label: Text('Reset to Recommended',
+                      style: GoogleFonts.poppins(
+                          fontSize: 14, fontWeight: FontWeight.w500)),
+                  onPressed: () async {
+                    await s.resetToOptimal();
+                    _contextCtrl.text = s.contextSize.toString();
+                    if (ctx.mounted) {
+                      ScaffoldMessenger.of(ctx).showSnackBar(
+                        const SnackBar(content: Text('Reset to device-optimal settings')),
+                      );
+                    }
+                  },
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () => _save(ctx, s),
+                  child: Text('Save Settings',
+                      style: GoogleFonts.poppins(
+                          fontSize: 15, fontWeight: FontWeight.w600)),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -86,6 +158,17 @@ class _SectionHeader extends StatelessWidget {
       ),
     );
   }
+}
+
+ButtonStyle _outlinedButtonStyle(BuildContext context) {
+  final c = BudsColors.of(context);
+  return OutlinedButton.styleFrom(
+    backgroundColor: c.surfaceHigh,
+    foregroundColor: BudsColors.primary,
+    side: const BorderSide(color: BudsColors.primary),
+    padding: const EdgeInsets.symmetric(vertical: 14),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+  );
 }
 
 Widget _label(BuildContext context, String text) => Text(
@@ -263,7 +346,8 @@ class _DropdownRow extends StatelessWidget {
 
 class _ModelInitSection extends StatelessWidget {
   final SettingsState s;
-  const _ModelInitSection(this.s);
+  final TextEditingController contextCtrl;
+  const _ModelInitSection(this.s, this.contextCtrl);
 
   @override
   Widget build(BuildContext context) {
@@ -296,19 +380,15 @@ class _ModelInitSection extends StatelessWidget {
           const SizedBox(height: 8),
           TextField(
             keyboardType: TextInputType.number,
-            controller: TextEditingController(text: s.contextSize.toString()),
+            controller: contextCtrl,
             style: GoogleFonts.poppins(
                 color: BudsColors.of(context).textPrimary, fontSize: 14),
-            onSubmitted: (v) {
-              final n = int.tryParse(v);
-              if (n != null && n > 0) s.set((x) => x.contextSize = n);
-            },
             decoration: const InputDecoration(hintText: '2048'),
           ),
           if (Platform.isIOS) ...[
             const SizedBox(height: 6),
             Text(
-              'Capped at 512 on iOS to prevent memory crashes.',
+              'Auto-configured for your device. Lower if load fails.',
               style: GoogleFonts.poppins(
                   color: BudsColors.of(context).textMuted, fontSize: 11),
             ),
@@ -688,10 +768,10 @@ class _CacheSection extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       child: SizedBox(
         width: double.infinity,
-        child: OutlinedButton.icon(
+        child: FilledButton.icon(
           icon: const HugeIcon(
             icon: HugeIcons.strokeRoundedDelete01,
-            color: BudsColors.primary,
+            color: Colors.white,
             size: 18,
           ),
           label: const Text('Clear Shortcuts Cache'),
@@ -716,10 +796,10 @@ class _ExportSection extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       child: SizedBox(
         width: double.infinity,
-        child: OutlinedButton.icon(
+        child: FilledButton.icon(
           icon: const HugeIcon(
             icon: HugeIcons.strokeRoundedShare01,
-            color: BudsColors.primary,
+            color: Colors.white,
             size: 18,
           ),
           label: const Text('Export Chats'),
@@ -760,6 +840,100 @@ class _ExportSection extends StatelessWidget {
     await Share.shareXFiles(
       [XFile(file.path)],
       subject: 'Buds Chat Export',
+    );
+  }
+}
+
+class _DebugLogSection extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return FloatingCard(
+      padding: const EdgeInsets.all(16),
+      child: SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          style: _outlinedButtonStyle(context),
+          icon: const HugeIcon(
+            icon: HugeIcons.strokeRoundedBug01,
+            color: BudsColors.primary,
+            size: 18,
+          ),
+          label: const Text('View Debug Log'),
+          onPressed: () => _showLog(context),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showLog(BuildContext context) async {
+    final file = await BudStorage.budDir.then(
+      (d) => File('${d.path}/debug.log'),
+    );
+    final content = await file.exists()
+        ? await file.readAsString()
+        : 'No debug.log found yet.\nTry loading a model first.';
+    if (!context.mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: BudsColors.of(context).surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.7,
+        maxChildSize: 0.95,
+        builder: (_, ctrl) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: BudsColors.of(context).border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text('Debug Log',
+                        style: GoogleFonts.poppins(
+                            fontSize: 16, fontWeight: FontWeight.w600)),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      if (await file.exists()) await file.delete();
+                      if (context.mounted) Navigator.pop(context);
+                    },
+                    child: const Text('Clear'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: SingleChildScrollView(
+                  controller: ctrl,
+                  child: SelectableText(
+                    content,
+                    style: GoogleFonts.robotoMono(
+                      fontSize: 11,
+                      color: BudsColors.of(context).textPrimary,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

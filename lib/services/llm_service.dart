@@ -2,7 +2,7 @@ import 'dart:io';
 import 'package:flutter_llama/flutter_llama.dart';
 import '../state/settings_state.dart';
 
-const _iosMaxContext = 512;
+const _iosMaxContext = 8192;
 
 class LlmService {
   final _llama = FlutterLlama.instance;
@@ -22,13 +22,15 @@ class LlmService {
 
     final nGpuLayers = switch (settings.computeBackend) {
       'cpu' => 0,
-      'metal' => -1,
-      _ => Platform.isIOS ? -1 : settings.gpuLayers.toInt(),
+      'metal' => settings.gpuLayers.toInt(),
+      _ => 0, // auto → CPU-only on iOS; Metal must be explicitly selected
     };
 
     final contextSize = Platform.isIOS
         ? settings.contextSize.clamp(128, _iosMaxContext)
         : settings.contextSize;
+
+    final useGpu = settings.computeBackend == 'metal' && nGpuLayers > 0;
 
     final config = LlamaConfig(
       modelPath: modelPath,
@@ -37,7 +39,7 @@ class LlmService {
       contextSize: contextSize,
       batchSize: settings.batchSize.toInt().clamp(1, contextSize),
       physicalBatchSize: settings.physicalBatchSize.toInt().clamp(1, contextSize),
-      useGpu: settings.computeBackend != 'cpu',
+      useGpu: useGpu,
       verbose: false,
       flashAttention: settings.flashAttention == 'on' ||
           (settings.flashAttention == 'auto' && Platform.isIOS),
@@ -83,6 +85,25 @@ class LlmService {
       case 'IQ4_NL': return 28;
       default:       return 1;
     }
+  }
+
+  // Runs one silent token to pre-warm the Metal pipeline and KV cache allocations.
+  // Call after loadModel() so the first real user message pays no cold-start penalty.
+  // Drains the stream naturally (no break) so EventChannel lifecycle stays clean.
+  Future<void> warmUp() async {
+    if (!_loaded) return;
+    try {
+      final stream = _llama.generateStream(const GenerationParams(
+        prompt: ' ',
+        maxTokens: 1,
+        temperature: 1.0,
+        topP: 0.95,
+        topK: 40,
+        repeatPenalty: 1.0,
+      ));
+      // ignore: unused_local_variable
+      await for (final _ in stream) {}
+    } catch (_) {}
   }
 
   Future<void> unloadModel() async {

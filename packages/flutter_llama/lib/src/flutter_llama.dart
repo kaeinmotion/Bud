@@ -125,7 +125,7 @@ class FlutterLlama {
       }
 
       // Set up event channel for streaming
-      final eventChannel = EventChannel('flutter_llama/stream');
+      const eventChannel = EventChannel('flutter_llama/stream');
       
       // Send generation request
       await _channel.invokeMethod('generateStream', params.toMap());
@@ -184,6 +184,20 @@ class FlutterLlama {
         print('[FlutterLlama] Error getting model info: $e');
       }
       return null;
+    }
+  }
+
+  /// Returns device hardware capabilities (RAM, CPU count).
+  /// Used for auto-configuring optimal model settings per device.
+  Future<({int totalRamBytes, int cpuCount})> getDeviceCapabilities() async {
+    try {
+      final result = await _channel.invokeMapMethod<String, dynamic>('getDeviceCapabilities');
+      return (
+        totalRamBytes: (result?['totalRamBytes'] as int?) ?? 0,
+        cpuCount: (result?['cpuCount'] as int?) ?? 4,
+      );
+    } catch (_) {
+      return const (totalRamBytes: 0, cpuCount: 4);
     }
   }
 

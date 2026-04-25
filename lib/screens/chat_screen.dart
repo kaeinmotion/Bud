@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -9,7 +10,6 @@ import '../state/chat_state.dart';
 import '../state/models_state.dart';
 import '../state/settings_state.dart';
 import '../widgets/app_drawer.dart';
-import '../widgets/floating_card.dart';
 import '../widgets/gradient_scaffold.dart';
 import 'models_screen.dart';
 
@@ -41,9 +41,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
+      if (!_scrollController.hasClients) return;
+      final pos = _scrollController.position;
+      // Only auto-scroll when user is within 120px of the bottom —
+      // respects manual scroll-up during generation.
+      if (pos.maxScrollExtent - pos.pixels < 120) {
         _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
+          pos.maxScrollExtent,
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOut,
         );
@@ -53,7 +57,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final hasSubstantialContent = context.select<ChatState, bool>((c) =>
+        c.messages.any((m) =>
+            m.role == MessageRole.assistant &&
+            m.content.trim().split(RegExp(r'\s+')).length >= 10));
+
     return GradientScaffold(
+      gradientOpacity: hasSubstantialContent ? 0.0 : 1.0,
       appBar: _buildAppBar(context),
       drawer: const AppDrawer(active: DrawerItem.chat),
       body: Builder(
@@ -72,7 +82,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   AppBar _buildAppBar(BuildContext context) {
-    final showMem = context.watch<SettingsState>().displayMemoryUsage;
+    final showMem = context.select<SettingsState, bool>((s) => s.displayMemoryUsage);
     return AppBar(
       leading: Builder(
         builder: (ctx) => IconButton(
@@ -103,7 +113,13 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _body(BuildContext context) {
     return Consumer<ModelsState>(
       builder: (_, models, __) {
-        if (models.loadedPath == null) {
+        final remoteAddr = context.watch<SettingsState>().remoteModelAddress;
+        context.read<ChatState>().remoteAddress = remoteAddr;
+
+        final hasLocal = models.loadedPath != null;
+        final hasRemote = remoteAddr != null && remoteAddr.isNotEmpty;
+
+        if (!hasLocal && !hasRemote) {
           return _EmptyState(onDownload: () {
             Navigator.push(
               context,
@@ -114,23 +130,37 @@ class _ChatScreenState extends State<ChatScreen> {
 
         return Consumer<ChatState>(
           builder: (_, chat, __) {
-            if (chat.messages.isEmpty) {
-              return Center(
-                child: Text(
-                  'Ask anything',
-                  style: GoogleFonts.poppins(
-                    color: BudsColors.of(context).textMuted,
-                    fontSize: 14,
-                  ),
-                ),
-              );
-            }
             _scrollToBottom();
-            return ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              itemCount: chat.messages.length,
-              itemBuilder: (_, i) => _Bubble(message: chat.messages[i]),
+            return Column(
+              children: [
+                if (chat.error != null)
+                  _ErrorBanner(
+                    message: chat.error!,
+                    onDismiss: chat.dismissError,
+                  ),
+                Expanded(
+                  child: chat.messages.isEmpty
+                      ? const SizedBox.shrink()
+                      : RepaintBoundary(
+                          child: ListView.builder(
+                            controller: _scrollController,
+                            padding: EdgeInsets.fromLTRB(
+                              16,
+                              MediaQuery.of(context).padding.top + kToolbarHeight + 8,
+                              16,
+                              16,
+                            ),
+                            itemCount: chat.messages.length,
+                            itemBuilder: (_, i) => _Bubble(
+                              message: chat.messages[i],
+                              streamingNotifier: (i == chat.messages.length - 1 && chat.isGenerating)
+                                  ? context.read<ChatState>().streamingContent
+                                  : null,
+                            ),
+                          ),
+                        ),
+                ),
+              ],
             );
           },
         );
@@ -139,17 +169,88 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 }
 
-class _MemoryLabel extends StatelessWidget {
+class _MemoryLabel extends StatefulWidget {
+  @override
+  State<_MemoryLabel> createState() => _MemoryLabelState();
+}
+
+class _MemoryLabelState extends State<_MemoryLabel> {
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final rss = ProcessInfo.currentRss;
-    final mb = (rss / (1024 * 1024)).toStringAsFixed(0);
+    final mb = (ProcessInfo.currentRss / (1024 * 1024)).toStringAsFixed(0);
     return Text(
       '${mb}MB',
       style: GoogleFonts.poppins(
         color: BudsColors.of(context).textMuted,
         fontSize: 12,
         fontWeight: FontWeight.w500,
+      ),
+    );
+  }
+}
+
+class _ErrorBanner extends StatelessWidget {
+  final String message;
+  final VoidCallback onDismiss;
+  const _ErrorBanner({required this.message, required this.onDismiss});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border(
+          left: const BorderSide(color: BudsColors.error, width: 3),
+          top: BorderSide(color: c.border, width: 0.5),
+          right: BorderSide(color: c.border, width: 0.5),
+          bottom: BorderSide(color: c.border, width: 0.5),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              message,
+              style: GoogleFonts.poppins(
+                color: c.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          GestureDetector(
+            onTap: onDismiss,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: HugeIcon(
+                icon: HugeIcons.strokeRoundedCancel01,
+                color: c.textMuted,
+                size: 16,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -162,38 +263,32 @@ class _EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
-    final logoAsset = c.logoAsset(context);
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            SvgPicture.asset(logoAsset, width: 130, height: 130, fit: BoxFit.contain),
+            SvgPicture.asset(c.logoAsset, width: 130, height: 130, fit: BoxFit.contain, colorFilter: ColorFilter.mode(c.logoColor(context), BlendMode.srcIn)),
             const SizedBox(height: 20),
             Text(
-              'No Bud Loaded',
+              'No model loaded',
               style: GoogleFonts.poppins(
                 color: c.textPrimary,
-                fontSize: 22,
+                fontSize: 20,
                 fontWeight: FontWeight.w600,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
-              'Download a model to start chatting',
+              'Download a model to start chatting.',
               textAlign: TextAlign.center,
               style: GoogleFonts.poppins(color: c.textMuted, fontSize: 13),
             ),
             const SizedBox(height: 24),
-            FilledButton.icon(
+            FilledButton(
               onPressed: onDownload,
-              icon: const HugeIcon(
-                icon: HugeIcons.strokeRoundedDownload01,
-                color: Colors.white,
-                size: 18,
-              ),
-              label: const Text('Download Model'),
+              child: const Text('Browse Models'),
             ),
           ],
         ),
@@ -215,8 +310,10 @@ class _InputBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final canChat = context.watch<ModelsState>().loadedPath != null;
-    final isGenerating = context.watch<ChatState>().isGenerating;
+    final remoteAddr = context.select<SettingsState, String?>((s) => s.remoteModelAddress);
+    final hasLocal = context.select<ModelsState, bool>((m) => m.loadedPath != null);
+    final isGenerating = context.select<ChatState, bool>((c) => c.isGenerating);
+    final canChat = hasLocal || (remoteAddr != null && remoteAddr.isNotEmpty);
     final c = BudsColors.of(context);
 
     return Padding(
@@ -224,11 +321,19 @@ class _InputBar extends StatelessWidget {
         16, 8, 16,
         MediaQuery.of(context).viewInsets.bottom + 16,
       ),
-      child: FloatingCard(
-        margin: EdgeInsets.zero,
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-        color: c.surfaceHigh,
-        radius: 28,
+      child: Container(
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: c.border, width: 0.8),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.08),
+              blurRadius: 20,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -239,26 +344,28 @@ class _InputBar extends StatelessWidget {
                 maxLines: 5,
                 minLines: 1,
                 textInputAction: TextInputAction.newline,
-                style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 14),
+                style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15),
                 decoration: InputDecoration(
-                  hintText: 'Ask Anything',
-                  hintStyle: GoogleFonts.poppins(color: c.textMuted, fontSize: 14),
+                  hintText: 'Message',
+                  hintStyle: GoogleFonts.poppins(
+                    color: c.textMuted,
+                    fontSize: 15,
+                  ),
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
                   filled: false,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
+                  contentPadding: const EdgeInsets.fromLTRB(18, 14, 8, 14),
                 ),
               ),
             ),
-            const SizedBox(width: 4),
-            _SendButton(
-              enabled: canChat && !isGenerating,
-              isGenerating: isGenerating,
-              onTap: onSend,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(0, 8, 8, 8),
+              child: _SendButton(
+                enabled: canChat && !isGenerating,
+                isGenerating: isGenerating,
+                onTap: onSend,
+              ),
             ),
           ],
         ),
@@ -280,25 +387,39 @@ class _SendButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = enabled ? BudsColors.primary : BudsColors.of(context).textMuted;
+    final active = enabled || isGenerating;
     return GestureDetector(
-      onTap: enabled ? onTap : null,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(4, 10, 8, 10),
-        child: isGenerating
-            ? SizedBox(
-                width: 26,
-                height: 26,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: BudsColors.primary,
+      onTap: active ? onTap : null,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: active
+              ? BudsColors.primary
+              : BudsColors.of(context).border,
+          shape: BoxShape.circle,
+        ),
+        child: Center(
+          child: isGenerating
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : SvgPicture.asset(
+                  'assets/sent.svg',
+                  width: 20,
+                  height: 20,
+                  colorFilter: const ColorFilter.mode(
+                    Colors.white,
+                    BlendMode.srcIn,
+                  ),
                 ),
-              )
-            : HugeIcon(
-                icon: HugeIcons.strokeRoundedSent,
-                color: color,
-                size: 26,
-              ),
+        ),
       ),
     );
   }
@@ -306,64 +427,140 @@ class _SendButton extends StatelessWidget {
 
 class _Bubble extends StatelessWidget {
   final ChatMessage message;
-  const _Bubble({required this.message});
+  final ValueNotifier<String>? streamingNotifier;
+  const _Bubble({required this.message, this.streamingNotifier});
 
   @override
   Widget build(BuildContext context) {
-    final isUser = message.role == MessageRole.user;
-    final c = BudsColors.of(context);
+    return message.role == MessageRole.user
+        ? _UserBubble(message: message)
+        : _AssistantText(message: message, streamingNotifier: streamingNotifier);
+  }
+}
+
+class _UserBubble extends StatelessWidget {
+  final ChatMessage message;
+  const _UserBubble({required this.message});
+
+  @override
+  Widget build(BuildContext context) {
     return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      alignment: Alignment.centerRight,
       child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        constraints:
-            BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
         decoration: BoxDecoration(
-          color: isUser ? BudsColors.primary : c.surface,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(18),
-            topRight: const Radius.circular(18),
-            bottomLeft: Radius.circular(isUser ? 18 : 4),
-            bottomRight: Radius.circular(isUser ? 4 : 18),
+          color: BudsColors.primary,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(20),
+            topRight: Radius.circular(20),
+            bottomLeft: Radius.circular(20),
+            bottomRight: Radius.circular(4),
           ),
-          border: isUser
-              ? null
-              : Border.all(color: c.border, width: 0.5),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.12),
+              color: Colors.black.withValues(alpha: 0.15),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
           ],
         ),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Flexible(
-              child: SelectableText(
-                message.content.isEmpty && message.isStreaming ? '...' : message.content,
-                style: GoogleFonts.poppins(
-                  color: isUser ? Colors.white : c.textPrimary,
-                  fontSize: 14,
-                  height: 1.5,
+        child: SelectableText(
+          message.content,
+          style: GoogleFonts.poppins(color: Colors.white, fontSize: 14, height: 1.5),
+        ),
+      ),
+    );
+  }
+}
+
+class _AssistantText extends StatelessWidget {
+  final ChatMessage message;
+  final ValueNotifier<String>? streamingNotifier;
+  const _AssistantText({required this.message, this.streamingNotifier});
+
+  @override
+  Widget build(BuildContext context) {
+    // Active streaming bubble: use ValueListenableBuilder so only this widget
+    // rebuilds per token — Consumer<ChatState> stays quiet during generation.
+    if (message.isStreaming && streamingNotifier != null) {
+      return ValueListenableBuilder<String>(
+        valueListenable: streamingNotifier!,
+        builder: (_, content, __) => _buildContent(context, content, isStreaming: true),
+      );
+    }
+    return _buildContent(context, message.content, isStreaming: message.isStreaming);
+  }
+
+  Widget _buildContent(BuildContext context, String content, {required bool isStreaming}) {
+    if (content.isEmpty && !isStreaming) return const SizedBox.shrink();
+    final showDots = content.isEmpty && isStreaming;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 8, 24, 16),
+      child: showDots
+          ? const _StreamingDots()
+          // Use plain Text during streaming — SelectableText recomputes selection
+          // geometry on every character, which is wasted work mid-generation.
+          : isStreaming
+              ? Text(
+                  content,
+                  style: GoogleFonts.poppins(
+                    color: BudsColors.of(context).textPrimary,
+                    fontSize: 15,
+                    height: 1.7,
+                  ),
+                )
+              : SelectableText(
+                  content,
+                  style: GoogleFonts.poppins(
+                    color: BudsColors.of(context).textPrimary,
+                    fontSize: 15,
+                    height: 1.7,
+                  ),
                 ),
-              ),
-            ),
-            if (message.isStreaming) ...[
-              const SizedBox(width: 8),
-              const SizedBox(
-                width: 12,
-                height: 12,
-                child: CircularProgressIndicator(
-                  strokeWidth: 1.5,
-                  color: BudsColors.primary,
-                ),
-              ),
-            ],
-          ],
+    );
+  }
+}
+
+class _StreamingDots extends StatefulWidget {
+  const _StreamingDots();
+
+  @override
+  State<_StreamingDots> createState() => _StreamingDotsState();
+}
+
+class _StreamingDotsState extends State<_StreamingDots>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  late final Animation<double> _fade;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 700),
+    )..repeat(reverse: true);
+    _fade = Tween<double>(begin: 0.3, end: 1.0).animate(_ctrl);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _fade,
+      child: Text(
+        '•••',
+        style: GoogleFonts.poppins(
+          color: BudsColors.of(context).textMuted,
+          fontSize: 18,
+          letterSpacing: 4,
         ),
       ),
     );

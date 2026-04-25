@@ -100,6 +100,16 @@ class AppDrawer extends StatelessWidget {
       label: label,
       onTap: () {
         HapticFeedback.lightImpact();
+        if (item == DrawerItem.chats) {
+          Navigator.pop(context);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Chat history coming soon'),
+              duration: Duration(seconds: 2),
+            ),
+          );
+          return;
+        }
         Navigator.pop(context);
         if (item == active) return;
         _navigate(context, item);
@@ -236,12 +246,11 @@ class _DrawerHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
-    final logoAsset = c.logoAsset(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 20, 12, 8),
       child: Row(
         children: [
-          SvgPicture.asset(logoAsset, width: 36, height: 36, fit: BoxFit.contain),
+          SvgPicture.asset(c.logoAsset, width: 36, height: 36, fit: BoxFit.contain, colorFilter: ColorFilter.mode(c.logoColor(context), BlendMode.srcIn)),
           const SizedBox(width: 12),
           Text(
             'Bud',

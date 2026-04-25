@@ -48,9 +48,11 @@ class BudsColors extends ThemeExtension<BudsColors> {
   static BudsColors of(BuildContext context) =>
       Theme.of(context).extension<BudsColors>() ?? dark;
 
-  String logoAsset(BuildContext context) {
+  String get logoAsset => 'assets/logo2.svg';
+
+  Color logoColor(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? 'assets/olight.svg' : 'assets/logo.svg';
+    return isDark ? const Color(0xFFFFFFFF) : const Color(0xFF0A0A14);
   }
 
   @override

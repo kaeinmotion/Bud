@@ -5,6 +5,51 @@ class HfApiService {
   static const _apiBase = 'https://huggingface.co/api';
   static const _maxBytes = 5 * 1024 * 1024 * 1024; // 5 GB
 
+  // Author → avatar URL cache, shared for the app session.
+  static final _avatarCache = <String, Future<String?>>{};
+
+  /// Returns the CDN avatar URL for [author] (user or org).
+  /// Uses HF quicksearch API; result is cached per session.
+  Future<String?> getAvatarUrl(String author) =>
+      _avatarCache.putIfAbsent(author, () => _fetchAvatarUrl(author));
+
+  Future<String?> _fetchAvatarUrl(String author) async {
+    if (author.isEmpty || author == 'local') return null;
+    final dio = _buildDio();
+    try {
+      final r = await dio.get<Map<String, dynamic>>(
+        '$_apiBase/quicksearch',
+        queryParameters: {'q': author},
+        options: Options(receiveTimeout: const Duration(seconds: 8)),
+      );
+      final data = r.data;
+      if (data == null) return null;
+
+      // Search orgs first (orgs[].name), then users (users[].user)
+      final orgs = (data['orgs'] as List<dynamic>?) ?? [];
+      for (final o in orgs) {
+        final m = o as Map<String, dynamic>;
+        if ((m['name'] as String?)?.toLowerCase() == author.toLowerCase()) {
+          return _resolveUrl(m['avatarUrl'] as String?);
+        }
+      }
+      final users = (data['users'] as List<dynamic>?) ?? [];
+      for (final u in users) {
+        final m = u as Map<String, dynamic>;
+        if ((m['user'] as String?)?.toLowerCase() == author.toLowerCase()) {
+          return _resolveUrl(m['avatarUrl'] as String?);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static String? _resolveUrl(String? url) {
+    if (url == null || url.isEmpty) return null;
+    if (url.startsWith('/')) return 'https://huggingface.co$url';
+    return url;
+  }
+
   Dio _buildDio({String? hfToken}) => Dio(BaseOptions(
         connectTimeout: const Duration(seconds: 15),
         receiveTimeout: const Duration(seconds: 30),
@@ -14,13 +59,15 @@ class HfApiService {
             : null,
       ));
 
-  Future<List<HfModel>> searchModels(String query, {String? hfToken}) async {
+  Future<List<HfModel>> searchModels(String query,
+      {String? hfToken, int offset = 0}) async {
     final dio = _buildDio(hfToken: hfToken);
     final params = <String, dynamic>{
       'filter': 'gguf',
-      'limit': '20',
+      'limit': '40',
       'sort': 'downloads',
       'direction': '-1',
+      'skip': offset.toString(),
     };
     if (query.isNotEmpty) params['search'] = query;
 

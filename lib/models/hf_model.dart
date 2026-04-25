@@ -3,12 +3,14 @@ class HfModel {
   final int downloads;
   final int likes;
   final List<String> tags;
+  final bool isGated;
 
   const HfModel({
     required this.id,
     required this.downloads,
     required this.likes,
     required this.tags,
+    this.isGated = false,
   });
 
   factory HfModel.fromJson(Map<String, dynamic> json) => HfModel(
@@ -19,6 +21,7 @@ class HfModel {
                 ?.map((e) => e as String)
                 .toList() ??
             [],
+        isGated: json['gated'] != null && json['gated'] != false,
       );
 }
 

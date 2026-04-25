@@ -23,58 +23,70 @@ class BudsScreen extends StatelessWidget {
       appBar: AppBar(
         leading: Builder(
           builder: (ctx) => IconButton(
-            icon: HugeIcon(
-              icon: HugeIcons.strokeRoundedMenu01,
-              color: c.textPrimary,
-              size: 24,
-            ),
+            icon: HugeIcon(icon: HugeIcons.strokeRoundedMenu01, color: c.textPrimary, size: 24),
             onPressed: () => Scaffold.of(ctx).openDrawer(),
           ),
         ),
-        title: Text('Buds',
-            style: GoogleFonts.poppins(
-                fontSize: 17, fontWeight: FontWeight.w600)),
+        title: Text('Buds', style: GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.w600)),
       ),
       drawer: const AppDrawer(active: DrawerItem.buds),
       body: ListView(
         padding: EdgeInsets.only(
-            top: MediaQuery.of(context).padding.top + kToolbarHeight + 8,
-            bottom: 32),
+          top: MediaQuery.of(context).padding.top + kToolbarHeight + 12,
+          left: 16,
+          right: 16,
+          bottom: 32,
+        ),
         children: [
-          FloatingCard(
-            padding: const EdgeInsets.all(16),
-            child: Row(
+          _ComingSoonBanner(),
+          const SizedBox(height: 16),
+          ..._agents.map((a) => _AgentCard(agent: a)),
+        ],
+      ),
+    );
+  }
+}
+
+class _ComingSoonBanner extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    return FloatingCard(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: BudsColors.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Center(
+              child: HugeIcon(icon: HugeIcons.strokeRoundedRocket01, color: BudsColors.primary, size: 20),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: BudsColors.primary.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                        color: BudsColors.primary.withValues(alpha: 0.4)),
-                  ),
-                  child: Text('Coming Soon',
-                      style: GoogleFonts.poppins(
-                          color: BudsColors.primary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600)),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'Bud Marketplace',
-                    style: GoogleFonts.poppins(
-                      color: c.textPrimary,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
+                Text('Bud Marketplace',
+                    style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 14, fontWeight: FontWeight.w600)),
+                Text('Specialized agents, coming soon.',
+                    style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12)),
               ],
             ),
           ),
-          const SizedBox(height: 4),
-          ..._agents.map((a) => _AgentCard(agent: a)),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: BudsColors.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text('Soon',
+                style: GoogleFonts.poppins(color: BudsColors.primary, fontSize: 11, fontWeight: FontWeight.w600)),
+          ),
         ],
       ),
     );
@@ -98,50 +110,50 @@ class _AgentCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
     return FloatingCard(
-      padding: const EdgeInsets.all(14),
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: agent.color.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(14),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: agent.color.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(13),
+              ),
+              child: Center(
+                child: HugeIcon(icon: agent.icon, color: agent.color, size: 21),
+              ),
             ),
-            child: Center(
-              child: HugeIcon(icon: agent.icon, color: agent.color, size: 22),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(agent.name,
+                      style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 14, fontWeight: FontWeight.w600)),
+                  Text(agent.description,
+                      style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12)),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(agent.name,
-                    style: GoogleFonts.poppins(
-                        color: c.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600)),
-                Text(agent.description,
-                    style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12)),
-              ],
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: c.surfaceHigh,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: c.border),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  HugeIcon(icon: HugeIcons.strokeRoundedLockKey, color: c.textMuted, size: 12),
+                  const SizedBox(width: 4),
+                  Text('Soon', style: GoogleFonts.poppins(color: c.textMuted, fontSize: 11, fontWeight: FontWeight.w500)),
+                ],
+              ),
             ),
-          ),
-          OutlinedButton(
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Available soon')),
-              );
-            },
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: const Text('Add'),
-          ),
-        ],
-      ),
-    );
+          ],
+        ),
+      );
   }
 }

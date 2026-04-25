@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/bud_storage.dart';
 import '../services/llm_service.dart';
 import '../services/remote_llm_service.dart';
 
@@ -72,11 +73,16 @@ class ChatState extends ChangeNotifier {
   bool _isGenerating = false;
   String? _error;
 
+  // Fine-grained notifier for the active streaming bubble — bypasses Consumer<ChatState>
+  // so the full message list doesn't rebuild on every token.
+  final streamingContent = ValueNotifier<String>('');
+
   // Set by ChatScreen from SettingsState when a remote address is configured.
   String? remoteAddress;
 
   ChatState(this._llmService) {
     _loadHistory();
+    _restoreActiveSession();
   }
 
   List<ChatMessage> get messages => List.unmodifiable(_messages);
@@ -88,10 +94,15 @@ class ChatState extends ChangeNotifier {
       !_llmService.isLoaded && remoteAddress != null && remoteAddress!.isNotEmpty;
 
   Future<void> sendMessage(String text) async {
-    final prompt = text.trim();
-    if (prompt.isEmpty || _isGenerating) return;
+    final userText = text.trim();
+    if (userText.isEmpty || _isGenerating) return;
 
-    _messages.add(ChatMessage(role: MessageRole.user, content: prompt));
+    // Add user message first so _buildPrompt includes it in history
+    _messages.add(ChatMessage(role: MessageRole.user, content: userText));
+
+    // Build full multi-turn prompt before adding the streaming placeholder
+    final prompt = isUsingRemote ? userText : _buildPrompt();
+
     _messages.add(const ChatMessage(
         role: MessageRole.assistant, content: '', isStreaming: true));
     _isGenerating = true;
@@ -102,23 +113,50 @@ class ChatState extends ChangeNotifier {
 
     try {
       final tokenStream = isUsingRemote
-          ? _remoteLlmService.chat(prompt, remoteAddress!)
+          ? _remoteLlmService.chat(userText, remoteAddress!)
           : _llmService.chat(prompt);
 
       await for (final token in tokenStream) {
         buffer.write(token);
-        _messages[_messages.length - 1] =
-            _messages.last.copyWith(content: buffer.toString());
-        notifyListeners();
+        // Update only the streaming notifier — no notifyListeners() per token.
+        // The Consumer<ChatState> stays quiet until generation completes.
+        streamingContent.value = buffer.toString();
       }
     } catch (e) {
       _error = e.toString().replaceFirst('Exception: ', '');
     }
 
-    _messages[_messages.length - 1] =
-        _messages.last.copyWith(isStreaming: false);
+    streamingContent.value = '';
     _isGenerating = false;
+    if (buffer.isEmpty && _error == null) {
+      _messages.removeLast();
+      _error = 'No response generated. Try reloading the model.';
+    } else {
+      _messages[_messages.length - 1] =
+          _messages.last.copyWith(content: buffer.toString(), isStreaming: false);
+    }
     notifyListeners();
+    _persistActiveSession();
+  }
+
+  // Builds a ChatML-formatted prompt from the current message history.
+  // Supports Llama 3 instruct, Qwen, Mistral-instruct, and other ChatML models.
+  String _buildPrompt() {
+    final buf = StringBuffer();
+    // Window to last 20 messages (10 turns) — keeps prompt within context limits
+    final msgs = _messages
+        .where((m) => !(m.isStreaming && m.content.isEmpty))
+        .toList();
+    final window = msgs.length > 20 ? msgs.sublist(msgs.length - 20) : msgs;
+    for (final msg in window) {
+      if (msg.role == MessageRole.user) {
+        buf.write('<|im_start|>user\n${msg.content}<|im_end|>\n');
+      } else if (msg.content.isNotEmpty) {
+        buf.write('<|im_start|>assistant\n${msg.content}<|im_end|>\n');
+      }
+    }
+    buf.write('<|im_start|>assistant\n');
+    return buf.toString();
   }
 
   void dismissError() {
@@ -131,6 +169,7 @@ class ChatState extends ChangeNotifier {
     _messages.clear();
     _error = null;
     notifyListeners();
+    _clearActiveSession();
   }
 
   void loadConversation(ChatConversation conv) {
@@ -139,12 +178,13 @@ class ChatState extends ChangeNotifier {
     _messages.addAll(conv.messages);
     _error = null;
     notifyListeners();
+    _persistActiveSession();
   }
 
-  void deleteConversation(String id) {
+  Future<void> deleteConversation(String id) async {
     _history.removeWhere((c) => c.id == id);
-    _persistHistory();
     notifyListeners();
+    await _persistHistory();
   }
 
   void _saveCurrentConversation() {
@@ -170,10 +210,12 @@ class ChatState extends ChangeNotifier {
 
   Future<void> _loadHistory() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('chat_history');
-      if (raw == null) return;
-      final list = jsonDecode(raw) as List;
+      final file = await BudStorage.chatHistoryFile;
+      if (!await file.exists()) {
+        await _migrateChatHistoryFromSharedPreferences();
+        return;
+      }
+      final list = jsonDecode(await file.readAsString()) as List;
       _history = list
           .map((e) => ChatConversation.fromJson(
               Map<String, dynamic>.from(e as Map)))
@@ -182,11 +224,57 @@ class ChatState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _migrateChatHistoryFromSharedPreferences() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString('chat_history');
+      if (raw == null) return;
+      final list = jsonDecode(raw) as List;
+      _history = list
+          .map((e) => ChatConversation.fromJson(
+              Map<String, dynamic>.from(e as Map)))
+          .toList();
+      await _persistHistory();
+      notifyListeners();
+    } catch (_) {}
+  }
+
   Future<void> _persistHistory() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('chat_history',
-          jsonEncode(_history.map((c) => c.toJson()).toList()));
+      final file = await BudStorage.chatHistoryFile;
+      await file.writeAsString(
+        jsonEncode(_history.map((c) => c.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _restoreActiveSession() async {
+    try {
+      final file = await BudStorage.activeSessionFile;
+      if (!await file.exists()) return;
+      final list = jsonDecode(await file.readAsString()) as List;
+      _messages.addAll(list.map((e) =>
+          ChatMessage.fromJson(Map<String, dynamic>.from(e as Map))));
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _persistActiveSession() async {
+    try {
+      final file = await BudStorage.activeSessionFile;
+      await file.writeAsString(
+        jsonEncode(_messages
+            .where((m) => !m.isStreaming)
+            .map((m) => m.toJson())
+            .toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _clearActiveSession() async {
+    try {
+      final file = await BudStorage.activeSessionFile;
+      if (await file.exists()) await file.delete();
     } catch (_) {}
   }
 }

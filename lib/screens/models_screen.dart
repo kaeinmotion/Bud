@@ -21,16 +21,10 @@ import 'chat_screen.dart';
 
 enum _ModelFilter { huggingFace, downloaded }
 
-// labelColor is always legible on both dark and light backgrounds.
-// HF yellow (#FFD21E) is invisible on white, so we use dark amber instead.
-({Color color, Color labelColor, String providerName, String svgAsset}) _providerTheme(String hfRepoId) {
-  final id = hfRepoId.toLowerCase();
-  if (id.contains('gemma')) return (color: const Color(0xFF4285F4), labelColor: const Color(0xFF4285F4), providerName: 'Google', svgAsset: 'assets/google.svg');
-  if (id.contains('phi')) return (color: const Color(0xFF00A4EF), labelColor: const Color(0xFF00A4EF), providerName: 'Microsoft', svgAsset: 'assets/microsoft.svg');
-  if (id.contains('qwen')) return (color: const Color(0xFFFF6A00), labelColor: const Color(0xFFE06000), providerName: 'Alibaba', svgAsset: 'assets/alibaba.svg');
-  if (id.contains('llama')) return (color: const Color(0xFF0866FF), labelColor: const Color(0xFF0866FF), providerName: 'Meta', svgAsset: 'assets/meta.svg');
-  if (id.contains('smol')) return (color: const Color(0xFFFFD21E), labelColor: const Color(0xFF8B6000), providerName: 'HuggingFace', svgAsset: 'assets/hf_logo.svg');
-  return (color: const Color(0xFF4F8EF7), labelColor: const Color(0xFF4F8EF7), providerName: 'Unknown', svgAsset: 'assets/hf_logo.svg');
+// Extract the real HuggingFace author from a repo ID like "author/model-name".
+String _hfAuthor(String hfRepoId) {
+  final parts = hfRepoId.split('/');
+  return parts.length > 1 ? parts.first : 'HuggingFace';
 }
 
 class ModelsScreen extends StatefulWidget {
@@ -54,8 +48,8 @@ class _ModelsScreenState extends State<ModelsScreen> {
         children: [
           // Main content
           _filter == _ModelFilter.downloaded
-              ? _DownloadedList()
-              : _CuratedList(),
+              ? _DownloadedList(groupByType: _groupByType)
+              : _CuratedList(groupByType: _groupByType),
 
           // Blur overlay — always in tree so FAB key is stable; hidden when closed
           IgnorePointer(
@@ -128,95 +122,99 @@ class _ModelsScreenState extends State<ModelsScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      isScrollControlled: true,
       builder: (_) => StatefulBuilder(
         builder: (ctx, setLocal) {
           final c = BudsColors.of(ctx);
           return Container(
             decoration: BoxDecoration(
               color: c.surface,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
             ),
             padding: EdgeInsets.fromLTRB(
-                24, 0, 24, MediaQuery.of(ctx).padding.bottom + 28),
+                20, 0, 20, MediaQuery.of(ctx).padding.bottom + 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Handle bar
                 Center(
                   child: Padding(
-                    padding: const EdgeInsets.only(top: 12, bottom: 20),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
                     child: Container(
-                      width: 40,
-                      height: 4,
+                      width: 32, height: 4,
                       decoration: BoxDecoration(
-                        color: c.border,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+                          color: c.border,
+                          borderRadius: BorderRadius.circular(2)),
                     ),
                   ),
                 ),
-                // Title
-                Text('Filter Models',
-                    style: GoogleFonts.poppins(
-                        color: c.textPrimary,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700)),
-                const SizedBox(height: 20),
-                // Section label
-                Text('VIEW',
-                    style: GoogleFonts.poppins(
-                        color: c.textMuted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 1.2)),
-                const SizedBox(height: 10),
-                _filterTile(ctx, setLocal, c,
-                    label: 'Hugging Face Models',
-                    sublabel: 'Browse & download curated models',
-                    logoAsset: 'assets/hf_logo.svg',
-                    value: _ModelFilter.huggingFace),
-                const SizedBox(height: 8),
-                _filterTile(ctx, setLocal, c,
-                    label: 'Downloaded Models',
-                    sublabel: 'Models saved on this device',
-                    icon: HugeIcons.strokeRoundedHardDrive,
-                    logoAsset: null,
-                    value: _ModelFilter.downloaded),
-                const SizedBox(height: 24),
-                // Group by
-                Text('DISPLAY',
-                    style: GoogleFonts.poppins(
-                        color: c.textMuted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 1.2)),
-                const SizedBox(height: 10),
-                Container(
-                  decoration: BoxDecoration(
-                    color: c.surfaceHigh,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: c.border),
-                  ),
-                  child: SwitchListTile.adaptive(
-                    value: _groupByType,
-                    onChanged: (v) {
-                      setLocal(() {});
-                      setState(() => _groupByType = v);
-                    },
-                    title: Text('Group by Type',
+                Row(
+                  children: [
+                    Text('View',
                         style: GoogleFonts.poppins(
                             color: c.textPrimary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500)),
-                    subtitle: Text('Organize by model category',
-                        style: GoogleFonts.poppins(
-                            color: c.textMuted, fontSize: 11)),
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16)),
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700)),
+                    const Spacer(),
+                    GestureDetector(
+                      onTap: () => Navigator.pop(ctx),
+                      child: Text('Done',
+                          style: GoogleFonts.poppins(
+                              color: BudsColors.primary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    _viewChip(ctx, setLocal, c,
+                        label: 'HuggingFace',
+                        icon: HugeIcons.strokeRoundedCloud,
+                        value: _ModelFilter.huggingFace),
+                    const SizedBox(width: 8),
+                    _viewChip(ctx, setLocal, c,
+                        label: 'Downloaded',
+                        icon: HugeIcons.strokeRoundedHardDrive,
+                        value: _ModelFilter.downloaded),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                GestureDetector(
+                  onTap: () {
+                    setLocal(() {});
+                    setState(() => _groupByType = !_groupByType);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                    decoration: BoxDecoration(
+                      color: c.surfaceHigh,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: c.border),
+                    ),
+                    child: Row(
+                      children: [
+                        HugeIcon(
+                          icon: HugeIcons.strokeRoundedGridView,
+                          color: _groupByType ? BudsColors.primary : c.textMuted,
+                          size: 17,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text('Group by provider',
+                              style: GoogleFonts.poppins(
+                                  color: c.textPrimary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500)),
+                        ),
+                        Switch.adaptive(
+                          value: _groupByType,
+                          onChanged: (v) {
+                            setLocal(() {});
+                            setState(() => _groupByType = v);
+                          },
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -227,88 +225,56 @@ class _ModelsScreenState extends State<ModelsScreen> {
     );
   }
 
-  Widget _filterTile(
+  Widget _viewChip(
     BuildContext ctx,
     StateSetter setLocal,
     BudsColors c, {
     required String label,
-    required String sublabel,
-    List<List<dynamic>>? icon,
-    String? logoAsset,
     required _ModelFilter value,
+    String? logoAsset,
+    List<List<dynamic>>? icon,
   }) {
     final selected = _filter == value;
-    return GestureDetector(
-      onTap: () {
-        setLocal(() {});
-        setState(() => _filter = value);
-        Navigator.pop(ctx);
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(
-          color: selected
-              ? BudsColors.primary.withValues(alpha: 0.12)
-              : c.surfaceHigh,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: selected
-                ? BudsColors.primary.withValues(alpha: 0.6)
-                : c.border,
-            width: selected ? 1.5 : 1,
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          setLocal(() {});
+          setState(() => _filter = value);
+          Navigator.pop(ctx);
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: selected ? BudsColors.primary : c.surfaceHigh,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: selected ? BudsColors.primary : c.border,
+              width: 1,
+            ),
           ),
-        ),
-        child: Row(
-          children: [
-            if (logoAsset != null)
-              SvgPicture.asset(logoAsset, width: 42, height: 42)
-            else
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: selected
-                      ? BudsColors.primary.withValues(alpha: 0.15)
-                      : c.surface,
-                  borderRadius: BorderRadius.circular(12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (logoAsset != null)
+                SvgPicture.asset(logoAsset, width: 16, height: 16,
+                    colorFilter: selected
+                        ? const ColorFilter.mode(Colors.white, BlendMode.srcIn)
+                        : null)
+              else
+                HugeIcon(
+                  icon: icon!,
+                  color: selected ? Colors.white : c.textMuted,
+                  size: 16,
                 ),
-                child: Center(
-                  child: HugeIcon(
-                    icon: icon!,
-                    color: selected ? BudsColors.primary : c.textMuted,
-                    size: 20,
-                  ),
-                ),
-              ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label,
-                      style: GoogleFonts.poppins(
-                          color: selected ? BudsColors.primary : c.textPrimary,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600)),
-                  Text(sublabel,
-                      style: GoogleFonts.poppins(
-                          color: c.textMuted, fontSize: 11)),
-                ],
-              ),
-            ),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 180),
-              child: selected
-                  ? const HugeIcon(
-                      key: ValueKey(true),
-                      icon: HugeIcons.strokeRoundedTick01,
-                      color: BudsColors.primary,
-                      size: 20,
-                    )
-                  : const SizedBox(key: ValueKey(false), width: 20),
-            ),
-          ],
+              const SizedBox(width: 7),
+              Text(label,
+                  style: GoogleFonts.poppins(
+                      color: selected ? Colors.white : c.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600)),
+            ],
+          ),
         ),
       ),
     );
@@ -318,14 +284,45 @@ class _ModelsScreenState extends State<ModelsScreen> {
 // ── Curated list ───────────────────────────────────────────────────────────────
 
 class _CuratedList extends StatelessWidget {
+  final bool groupByType;
+  const _CuratedList({required this.groupByType});
+
   @override
   Widget build(BuildContext context) {
-    return ListView.builder(
-      padding: EdgeInsets.only(
-          top: MediaQuery.of(context).padding.top + kToolbarHeight + 8,
-          bottom: 100),
-      itemCount: curatedModels.length,
-      itemBuilder: (_, i) => _ModelCard(model: curatedModels[i]),
+    final topPadding = EdgeInsets.only(
+        top: MediaQuery.of(context).padding.top + kToolbarHeight + 8,
+        bottom: 100);
+
+    final state = context.read<ModelsState>();
+
+    if (!groupByType) {
+      return RefreshIndicator(
+        onRefresh: state.refresh,
+        child: ListView.builder(
+          padding: topPadding,
+          itemCount: curatedModels.length,
+          itemBuilder: (_, i) => _ModelCard(model: curatedModels[i]),
+        ),
+      );
+    }
+
+    final groups = <String, List<CuratedModel>>{};
+    for (final model in curatedModels) {
+      final provider = _hfAuthor(model.hfRepoId);
+      groups.putIfAbsent(provider, () => []).add(model);
+    }
+
+    final items = <Widget>[];
+    for (final entry in groups.entries) {
+      items.add(_SectionHeader(title: entry.key));
+      for (final model in entry.value) {
+        items.add(_ModelCard(model: model));
+      }
+    }
+
+    return RefreshIndicator(
+      onRefresh: state.refresh,
+      child: ListView(padding: topPadding, children: items),
     );
   }
 }
@@ -337,7 +334,7 @@ class _ModelCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
-    final prov = _providerTheme(model.hfRepoId);
+    final author = _hfAuthor(model.hfRepoId);
     return Consumer<ModelsState>(
       builder: (_, state, __) {
         final isDownloading = state.activeDownloadModelId == model.hfRepoId;
@@ -356,15 +353,19 @@ class _ModelCard extends StatelessWidget {
         return GestureDetector(
           onTap: () => _showDetails(context),
           child: FloatingCard(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    SvgPicture.asset(prov.svgAsset, width: 48, height: 48),
-                    const SizedBox(width: 14),
+                    _HfAvatar(
+                      author: model.hfRepoId.split('/').first,
+                      size: 38,
+                    ),
+                    const SizedBox(width: 12),
+                    // Name + tagline
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -376,17 +377,19 @@ class _ModelCard extends StatelessWidget {
                                   model.name,
                                   style: GoogleFonts.poppins(
                                     color: c.textPrimary,
-                                    fontSize: 15,
+                                    fontSize: 14,
                                     fontWeight: FontWeight.w600,
+                                    height: 1.2,
                                   ),
                                 ),
                               ),
+                              const SizedBox(width: 6),
                               Container(
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 3),
+                                    horizontal: 7, vertical: 2),
                                 decoration: BoxDecoration(
                                   color: c.surfaceHigh,
-                                  borderRadius: BorderRadius.circular(20),
+                                  borderRadius: BorderRadius.circular(6),
                                   border: Border.all(color: c.border),
                                 ),
                                 child: Text(
@@ -402,16 +405,10 @@ class _ModelCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            model.tagline,
-                            style:
-                                GoogleFonts.poppins(color: c.textMuted, fontSize: 12),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            prov.providerName,
+                            author,
                             style: GoogleFonts.poppins(
-                              color: prov.labelColor,
-                              fontSize: 10,
+                              color: c.textMuted,
+                              fontSize: 11,
                               fontWeight: FontWeight.w500,
                             ),
                           ),
@@ -424,19 +421,13 @@ class _ModelCard extends StatelessWidget {
                 if (!isDownloaded && !compat.hasStorage &&
                     compat.storageReason != null) ...[
                   const SizedBox(height: 8),
-                  _CompatBanner(
-                    message: compat.storageReason!,
-                    color: BudsColors.error,
-                  ),
+                  _CompatBanner(message: compat.storageReason!, color: BudsColors.error),
                 ] else if (!isDownloaded && compat.isRiskyForRam) ...[
                   const SizedBox(height: 8),
-                  const _CompatBanner(
-                    message: 'Large model — may exceed device RAM on this iPhone',
-                    color: Color(0xFFF39C12),
-                  ),
+                  const _CompatBanner(message: 'May exceed device RAM', color: Color(0xFFF39C12)),
                 ],
                 if (isDownloading && dl != null) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
@@ -450,24 +441,24 @@ class _ModelCard extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Text(
                         '${(dl.fraction * 100).toStringAsFixed(0)}%',
                         style: GoogleFonts.poppins(color: c.textMuted, fontSize: 11),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
                       GestureDetector(
                         onTap: state.cancelDownload,
                         child: const HugeIcon(
                           icon: HugeIcons.strokeRoundedCancel01,
                           color: BudsColors.error,
-                          size: 18,
+                          size: 16,
                         ),
                       ),
                     ],
                   ),
                 ] else ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
@@ -505,7 +496,7 @@ class _ModelCard extends StatelessWidget {
 
   void _showDetails(BuildContext context) {
     final c = BudsColors.of(context);
-    final prov = _providerTheme(model.hfRepoId);
+    final author = _hfAuthor(model.hfRepoId);
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -531,7 +522,7 @@ class _ModelCard extends StatelessWidget {
             ),
             Row(
               children: [
-                SvgPicture.asset(prov.svgAsset, width: 44, height: 44),
+                _HfAvatar(author: author, size: 48),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
@@ -539,8 +530,8 @@ class _ModelCard extends StatelessWidget {
                     children: [
                       Text(model.name,
                           style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 18, fontWeight: FontWeight.w700)),
-                      Text(prov.providerName,
-                          style: GoogleFonts.poppins(color: prov.labelColor, fontSize: 11, fontWeight: FontWeight.w500)),
+                      Text(author,
+                          style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12, fontWeight: FontWeight.w500)),
                     ],
                   ),
                 ),
@@ -549,7 +540,7 @@ class _ModelCard extends StatelessWidget {
             const SizedBox(height: 20),
             _DetailRow(icon: HugeIcons.strokeRoundedTag01, label: 'Category', value: model.tagline),
             _DetailRow(icon: HugeIcons.strokeRoundedHardDrive, label: 'Size', value: model.approxSize),
-            _DetailRow(icon: HugeIcons.strokeRoundedCode, label: 'Format', value: 'GGUF · Q4_K_M'),
+            const _DetailRow(icon: HugeIcons.strokeRoundedCode, label: 'Format', value: 'GGUF · Q4_K_M'),
             _DetailRow(icon: HugeIcons.strokeRoundedLink01, label: 'Repository', value: model.hfRepoId),
           ],
         ),
@@ -586,11 +577,11 @@ class _Chip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
+        color: BudsColors.of(context).surfaceHigh,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color),
       ),
       child: Text(
         label,
@@ -691,29 +682,27 @@ class _CompatBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
+        color: c.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border(
+          left: BorderSide(color: color, width: 3),
+          top: BorderSide(color: c.border, width: 0.5),
+          right: BorderSide(color: c.border, width: 0.5),
+          bottom: BorderSide(color: c.border, width: 0.5),
+        ),
       ),
-      child: Row(
-        children: [
-          HugeIcon(
-            icon: HugeIcons.strokeRoundedAlert02,
-            color: color,
-            size: 14,
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              message,
-              style: GoogleFonts.poppins(color: color, fontSize: 11),
-            ),
-          ),
-        ],
+      child: Text(
+        message,
+        style: GoogleFonts.poppins(
+          color: c.textPrimary,
+          fontSize: 11,
+          fontWeight: FontWeight.w500,
+        ),
       ),
     );
   }
@@ -722,6 +711,9 @@ class _CompatBanner extends StatelessWidget {
 // ── Downloaded list ────────────────────────────────────────────────────────────
 
 class _DownloadedList extends StatelessWidget {
+  final bool groupByType;
+  const _DownloadedList({required this.groupByType});
+
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
@@ -731,20 +723,46 @@ class _DownloadedList extends StatelessWidget {
           return Center(
             child: Text(
               'No downloaded models',
-              style: GoogleFonts.poppins(
-                color: c.textMuted,
-                fontSize: 14,
-              ),
+              style: GoogleFonts.poppins(color: c.textMuted, fontSize: 14),
             ),
           );
         }
-        return ListView.builder(
-          padding: EdgeInsets.only(
-          top: MediaQuery.of(context).padding.top + kToolbarHeight + 8,
-          bottom: 100),
-          itemCount: state.localModels.length,
-          itemBuilder: (_, i) =>
-              _DownloadedModelCard(model: state.localModels[i]),
+
+        final topPadding = EdgeInsets.only(
+            top: MediaQuery.of(context).padding.top + kToolbarHeight + 8,
+            bottom: 100);
+
+        if (!groupByType) {
+          return RefreshIndicator(
+            onRefresh: state.refresh,
+            child: ListView.builder(
+              padding: topPadding,
+              itemCount: state.localModels.length,
+              itemBuilder: (_, i) =>
+                  _DownloadedModelCard(model: state.localModels[i]),
+            ),
+          );
+        }
+
+        final groups = <String, List<LocalModel>>{};
+        for (final model in state.localModels) {
+          final provider = model.modelId.startsWith('local/')
+              ? 'Local'
+              : _hfAuthor(model.modelId);
+          groups.putIfAbsent(provider, () => []).add(model);
+        }
+
+        final items = <Widget>[];
+        for (final entry in groups.entries) {
+          items.add(_SectionHeader(title: entry.key));
+          for (final model in entry.value) {
+            items.add(_DownloadedModelCard(model: model));
+          }
+        }
+
+        return RefreshIndicator(
+          onRefresh: state.refresh,
+          child: ListView(padding: topPadding, children: items),
         );
       },
     );
@@ -758,83 +776,113 @@ class _DownloadedModelCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
+    final curated = curatedModels.cast<CuratedModel?>().firstWhere(
+          (m) => m?.hfRepoId == model.modelId,
+          orElse: () => null,
+        );
+    final authorName = model.modelId.startsWith('local/')
+        ? null
+        : _hfAuthor(model.modelId);
+
     return Consumer<ModelsState>(
       builder: (_, state, __) {
         final isActive = state.loadedPath == model.localPath;
+
         return FloatingCard(
-          padding: const EdgeInsets.all(16),
-          child: Row(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: isActive
-                      ? BudsColors.success.withValues(alpha: 0.15)
-                      : c.surfaceHigh,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Center(
-                  child: HugeIcon(
-                    icon: isActive
-                        ? HugeIcons.strokeRoundedCpu
-                        : HugeIcons.strokeRoundedHardDrive,
-                    color: isActive ? BudsColors.success : c.textMuted,
-                    size: 20,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  _HfAvatar(
+                    author: model.modelId.startsWith('local/')
+                        ? ''
+                        : model.modelId.split('/').first,
+                    size: 38,
                   ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      model.filename,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.poppins(
-                        color: c.textPrimary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                      ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                curated?.name ?? model.filename,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.poppins(
+                                  color: c.textPrimary,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.2,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: c.surfaceHigh,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: c.border),
+                              ),
+                              child: Text(
+                                curated?.approxSize ?? model.sizeLabel,
+                                style: GoogleFonts.poppins(
+                                  color: c.textMuted,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          authorName ?? 'Local model',
+                          style: GoogleFonts.poppins(
+                            color: c.textMuted,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
                     ),
-                    Text(
-                      model.sizeLabel,
-                      style: GoogleFonts.poppins(
-                        color: c.textMuted,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              if (isActive)
-                const _Chip(label: 'Active', color: BudsColors.success)
-              else
-                _ActionButton(
-                  label: 'Load',
-                  icon: HugeIcons.strokeRoundedCpu,
-                  onTap: () async {
-                    final nav = context.read<SettingsState>().autoNavigateToChat;
-                    final success = await state.loadModel(model);
-                    if (success && context.mounted && nav) {
-                      Navigator.pushReplacement(
-                        context,
-                        MaterialPageRoute(
-                            builder: (_) => const ChatScreen()),
-                      );
-                    }
-                  },
-                ),
-              const SizedBox(width: 8),
-              IconButton(
-                icon: const HugeIcon(
-                  icon: HugeIcons.strokeRoundedDelete01,
-                  color: BudsColors.error,
-                  size: 20,
-                ),
-                onPressed: () => _confirmDelete(context, state),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (isActive)
+                    const _Chip(label: 'Active', color: BudsColors.success)
+                  else if (state.isLoading)
+                    const _Chip(label: 'Loading…', color: BudsColors.primary)
+                  else
+                    _ActionButton(
+                      label: 'Load',
+                      icon: HugeIcons.strokeRoundedCpu,
+                      onTap: () async {
+                        final nav =
+                            context.read<SettingsState>().autoNavigateToChat;
+                        final success = await state.loadModel(model);
+                        if (success && context.mounted && nav) {
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => const ChatScreen()),
+                          );
+                        }
+                      },
+                    ),
+                  const SizedBox(width: 8),
+                  _DeleteButton(onTap: () => _confirmDelete(context, state)),
+                ],
               ),
             ],
           ),
@@ -850,7 +898,8 @@ class _DownloadedModelCard extends StatelessWidget {
         final c = BudsColors.of(ctx);
         return AlertDialog(
           backgroundColor: c.surface,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           title: Text('Delete model?',
               style: GoogleFonts.poppins(color: c.textPrimary)),
           content: Text(
@@ -860,8 +909,8 @@ class _DownloadedModelCard extends StatelessWidget {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: Text('Cancel',
-                  style: GoogleFonts.poppins(color: c.textMuted)),
+              child:
+                  Text('Cancel', style: GoogleFonts.poppins(color: c.textMuted)),
             ),
             TextButton(
               onPressed: () => Navigator.pop(ctx, true),
@@ -873,6 +922,326 @@ class _DownloadedModelCard extends StatelessWidget {
       },
     );
     if (ok == true && context.mounted) await state.deleteModel(model);
+  }
+}
+
+// ── Section header ─────────────────────────────────────────────────────────────
+
+class _SectionHeader extends StatelessWidget {
+  final String title;
+  const _SectionHeader({required this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+      child: Text(
+        title.toUpperCase(),
+        style: GoogleFonts.poppins(
+          color: BudsColors.of(context).textMuted,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 1.2,
+        ),
+      ),
+    );
+  }
+}
+
+// ── Delete button ──────────────────────────────────────────────────────────────
+
+class _DeleteButton extends StatelessWidget {
+  final VoidCallback onTap;
+  const _DeleteButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: BudsColors.error,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const HugeIcon(
+              icon: HugeIcons.strokeRoundedDelete01,
+              color: Colors.white,
+              size: 15,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              'Delete',
+              style: GoogleFonts.poppins(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── HF Avatar ─────────────────────────────────────────────────────────────────
+
+/// Fetches and displays a HuggingFace org/user avatar by [author] name.
+/// Falls back to a styled letter initial while loading or on error.
+class _HfAvatar extends StatelessWidget {
+  final String author;
+  final double size;
+  const _HfAvatar({required this.author, required this.size});
+
+  static final _api = HfApiService();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    final radius = size * 0.26;
+    return FutureBuilder<String?>(
+      future: _api.getAvatarUrl(author),
+      builder: (context, snap) {
+        final url = snap.data;
+        if (snap.connectionState == ConnectionState.done && url != null) {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            child: Image.network(
+              url,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => _fallback(c),
+            ),
+          );
+        }
+        return _fallback(c);
+      },
+    );
+  }
+
+  Widget _fallback(BudsColors c) => SizedBox(
+        width: size,
+        height: size,
+        child: Center(
+          child: Text(
+            author.isNotEmpty ? author[0].toUpperCase() : '?',
+            style: GoogleFonts.poppins(
+              color: c.textMuted,
+              fontSize: size * 0.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      );
+}
+
+// ── HF details sheet ───────────────────────────────────────────────────────────
+
+class _HfDetailsSheet extends StatefulWidget {
+  final HfModel model;
+  const _HfDetailsSheet({required this.model});
+
+  @override
+  State<_HfDetailsSheet> createState() => _HfDetailsSheetState();
+}
+
+class _HfDetailsSheetState extends State<_HfDetailsSheet> {
+  String? _sizeLabel;
+  bool _loadingSize = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fetchSize());
+  }
+
+  Future<void> _fetchSize() async {
+    if (!mounted) return;
+    try {
+      final token = context.read<SettingsState>().hfToken;
+      final file =
+          await HfApiService().findQ4KM(widget.model.id, hfToken: token);
+      if (mounted) {
+        setState(() {
+          _sizeLabel = file?.sizeLabel;
+          _loadingSize = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingSize = false);
+    }
+  }
+
+  String _fmtCount(int n) {
+    if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+    if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
+    return '$n';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    final parts = widget.model.id.split('/');
+    final repoName = parts.length > 1 ? parts.last : widget.model.id;
+    final ownerName = parts.length > 1 ? parts.first : '';
+    final visibleTags = widget.model.tags
+        .where((t) => !t.contains(':'))
+        .take(4)
+        .toList();
+
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      padding: EdgeInsets.fromLTRB(
+          24, 0, 24, MediaQuery.of(context).padding.bottom + 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 20),
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: c.border,
+                    borderRadius: BorderRadius.circular(2)),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              _HfAvatar(author: ownerName, size: 44),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(repoName,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.poppins(
+                            color: c.textPrimary,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700)),
+                    if (ownerName.isNotEmpty)
+                      Text(ownerName,
+                          style: GoogleFonts.poppins(
+                              color: c.textMuted,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _DetailRow(
+              icon: HugeIcons.strokeRoundedDownload01,
+              label: 'Downloads',
+              value: _fmtCount(widget.model.downloads)),
+          _DetailRow(
+              icon: HugeIcons.strokeRoundedFavourite,
+              label: 'Likes',
+              value: _fmtCount(widget.model.likes)),
+          // Size — fetched asynchronously
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                HugeIcon(
+                    icon: HugeIcons.strokeRoundedHardDrive,
+                    color: c.textMuted,
+                    size: 16),
+                const SizedBox(width: 10),
+                SizedBox(
+                  width: 90,
+                  child: Text('Size',
+                      style: GoogleFonts.poppins(
+                          color: c.textMuted,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500)),
+                ),
+                if (_loadingSize)
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 1.5, color: c.textMuted),
+                  )
+                else
+                  Expanded(
+                    child: Text(
+                      _sizeLabel ?? 'Unknown',
+                      style: GoogleFonts.poppins(
+                          color: c.textPrimary, fontSize: 12),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const _DetailRow(
+              icon: HugeIcons.strokeRoundedCode,
+              label: 'Format',
+              value: 'GGUF'),
+          _DetailRow(
+              icon: HugeIcons.strokeRoundedLink01,
+              label: 'Repository',
+              value: widget.model.id),
+          if (visibleTags.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  HugeIcon(
+                      icon: HugeIcons.strokeRoundedTag01,
+                      color: c.textMuted,
+                      size: 16),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 90,
+                    child: Text('Tags',
+                        style: GoogleFonts.poppins(
+                            color: c.textMuted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500)),
+                  ),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: visibleTags
+                          .map((t) => Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color:
+                                      BudsColors.primary.withValues(alpha: 0.1),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(t,
+                                    style: GoogleFonts.poppins(
+                                        color: BudsColors.primary,
+                                        fontSize: 10)),
+                              ))
+                          .toList(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
 
@@ -979,34 +1348,22 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
   List<Widget> _buildItems(BuildContext context) {
     final items = [
       (
-        label: 'Add from HuggingFace',
-        sublabel: 'Search & download GGUF',
-        icon: null as List<List<dynamic>>?,
-        iconWidget: SvgPicture.asset('assets/hf_logo.svg', width: 40, height: 40) as Widget?,
-        onTap: () {
-          widget.onClose();
-          _showHfSearch(context);
-        },
+        label: 'Hugging Face',
+        sublabel: 'Search & download',
+        iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedSearch01, color: BudsColors.primary, size: 38) as Widget,
+        onTap: () { widget.onClose(); _showHfSearch(context); },
       ),
       (
-        label: 'Add Local Model',
-        sublabel: 'Pick a .gguf file',
-        icon: HugeIcons.strokeRoundedFolder01 as List<List<dynamic>>?,
-        iconWidget: null as Widget?,
-        onTap: () {
-          widget.onClose();
-          _pickLocal(context);
-        },
+        label: 'Local File',
+        sublabel: 'Import .gguf',
+        iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedFolder01, color: BudsColors.primary, size: 38) as Widget,
+        onTap: () { widget.onClose(); _pickLocal(context); },
       ),
       (
-        label: 'Add Remote Model',
-        sublabel: 'Connect via IP:port',
-        icon: HugeIcons.strokeRoundedServerStack01 as List<List<dynamic>>?,
-        iconWidget: null as Widget?,
-        onTap: () {
-          widget.onClose();
-          _showRemote(context);
-        },
+        label: 'Remote',
+        sublabel: 'Connect via IP',
+        iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedServerStack01, color: BudsColors.primary, size: 38) as Widget,
+        onTap: () { widget.onClose(); _showRemote(context); },
       ),
     ];
 
@@ -1014,8 +1371,7 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
       final delay = entry.key * 0.12;
       final itemAnim = CurvedAnimation(
         parent: _ctrl,
-        curve: Interval(delay, (delay + 0.5).clamp(0, 1),
-            curve: Curves.easeOutBack),
+        curve: Interval(delay, (delay + 0.5).clamp(0, 1), curve: Curves.easeOutBack),
       );
       return Padding(
         padding: const EdgeInsets.only(bottom: 10),
@@ -1026,8 +1382,7 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
             child: _FabItem(
               label: entry.value.label,
               sublabel: entry.value.sublabel,
-              icon: entry.value.icon,
-              iconWidget: entry.value.iconWidget,
+              iconChild: entry.value.iconChild,
               onTap: entry.value.onTap,
             ),
           ),
@@ -1085,15 +1440,13 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
 class _FabItem extends StatefulWidget {
   final String label;
   final String sublabel;
-  final List<List<dynamic>>? icon;
-  final Widget? iconWidget;
+  final Widget iconChild;
   final VoidCallback onTap;
 
   const _FabItem({
     required this.label,
     required this.sublabel,
-    this.icon,
-    this.iconWidget,
+    required this.iconChild,
     required this.onTap,
   });
 
@@ -1127,55 +1480,35 @@ class _FabItemState extends State<_FabItem>
 
   @override
   Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
     return ScaleTransition(
       scale: Tween<double>(begin: 1.0, end: 0.94)
           .animate(CurvedAnimation(parent: _press, curve: Curves.easeOut)),
       child: GestureDetector(
         onTap: _handleTap,
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(16),
           child: BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-            child: Builder(builder: (context) {
-              final c = BudsColors.of(context);
-              return Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               decoration: BoxDecoration(
-                color: c.surfaceHigh.withValues(alpha: 0.9),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: c.border.withValues(alpha: 0.8), width: 1),
+                color: c.surfaceHigh.withValues(alpha: 0.92),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: c.border.withValues(alpha: 0.7), width: 1),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.35),
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
+                    color: Colors.black.withValues(alpha: 0.28),
+                    blurRadius: 20,
+                    offset: const Offset(0, 6),
                   ),
                 ],
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  widget.iconWidget != null
-                    ? SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: Center(child: widget.iconWidget!),
-                      )
-                    : Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: BudsColors.primary.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Center(
-                          child: HugeIcon(
-                              icon: widget.icon!,
-                              color: BudsColors.primary,
-                              size: 20),
-                        ),
-                      ),
-                  const SizedBox(width: 14),
+                  widget.iconChild,
+                  const SizedBox(width: 12),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -1184,26 +1517,22 @@ class _FabItemState extends State<_FabItem>
                         widget.label,
                         style: GoogleFonts.poppins(
                           color: c.textPrimary,
-                          fontSize: 14,
+                          fontSize: 13,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                       Text(
                         widget.sublabel,
-                        style: GoogleFonts.poppins(color: c.textMuted, fontSize: 11),
+                        style: GoogleFonts.poppins(
+                          color: c.textMuted,
+                          fontSize: 11,
+                        ),
                       ),
                     ],
                   ),
-                  const SizedBox(width: 12),
-                  HugeIcon(
-                    icon: HugeIcons.strokeRoundedArrowRight01,
-                    color: c.textMuted,
-                    size: 16,
-                  ),
                 ],
               ),
-            );
-            }),
+            ),
           ),
         ),
       ),
@@ -1226,6 +1555,10 @@ class _HfSearchSheetState extends State<_HfSearchSheet> {
   final _api = HfApiService();
   List<HfModel> _results = [];
   bool _searching = false;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+  int _offset = 0;
+  String _lastQuery = '';
 
   @override
   void initState() {
@@ -1241,13 +1574,44 @@ class _HfSearchSheetState extends State<_HfSearchSheet> {
   }
 
   Future<void> _search(String q) async {
-    setState(() => _searching = true);
+    setState(() {
+      _searching = true;
+      _results = [];
+      _offset = 0;
+      _hasMore = true;
+      _lastQuery = q;
+    });
     try {
       final token = context.read<SettingsState>().hfToken;
-      final r = await _api.searchModels(q, hfToken: token);
-      if (mounted) setState(() => _results = r);
+      final r = await _api.searchModels(q, hfToken: token, offset: 0);
+      if (mounted) {
+        setState(() {
+          _results = r;
+          _offset = r.length;
+          _hasMore = r.length >= 40;
+        });
+      }
     } catch (_) {} finally {
       if (mounted) setState(() => _searching = false);
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore || _searching) return;
+    setState(() => _loadingMore = true);
+    try {
+      final token = context.read<SettingsState>().hfToken;
+      final r = await _api.searchModels(_lastQuery,
+          hfToken: token, offset: _offset);
+      if (mounted) {
+        setState(() {
+          _results = [..._results, ...r];
+          _offset += r.length;
+          _hasMore = r.length >= 40;
+        });
+      }
+    } catch (_) {} finally {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -1274,29 +1638,14 @@ class _HfSearchSheetState extends State<_HfSearchSheet> {
           ),
           // Header
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-            child: Row(
-              children: [
-                SvgPicture.asset('assets/hf_logo.svg', width: 34, height: 34),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Hugging Face',
-                      style: GoogleFonts.poppins(
-                        color: c.textPrimary,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    Text(
-                      'Search GGUF models',
-                      style: GoogleFonts.poppins(color: c.textMuted, fontSize: 11),
-                    ),
-                  ],
-                ),
-              ],
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
+            child: Text(
+              'Hugging Face',
+              style: GoogleFonts.poppins(
+                color: c.textPrimary,
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
           // Search bar
@@ -1324,7 +1673,7 @@ class _HfSearchSheetState extends State<_HfSearchSheet> {
                       onSubmitted: _search,
                       style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 14),
                       decoration: InputDecoration(
-                        hintText: 'Search models...',
+                        hintText: 'Search Models',
                         hintStyle: GoogleFonts.poppins(color: c.textMuted, fontSize: 14),
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
@@ -1374,20 +1723,48 @@ class _HfSearchSheetState extends State<_HfSearchSheet> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        SvgPicture.asset('assets/hf_logo.svg', width: 48, height: 48),
+                        SvgPicture.asset('assets/hf_logo.svg',
+                            width: 48, height: 48),
                         const SizedBox(height: 12),
                         Text(
                           'No results found',
-                          style: GoogleFonts.poppins(color: c.textMuted, fontSize: 14),
+                          style: GoogleFonts.poppins(
+                              color: c.textMuted, fontSize: 14),
                         ),
                       ],
                     ),
                   )
-                : ListView.builder(
-                    controller: sc,
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                    itemCount: _results.length,
-                    itemBuilder: (_, i) => _HfResultCard(model: _results[i]),
+                : NotificationListener<ScrollNotification>(
+                    onNotification: (n) {
+                      if (n.metrics.pixels >=
+                          n.metrics.maxScrollExtent - 300) {
+                        _loadMore();
+                      }
+                      return false;
+                    },
+                    child: ListView.builder(
+                      controller: sc,
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                      itemCount: _results.length + (_loadingMore ? 1 : 0),
+                      itemBuilder: (_, i) {
+                        if (i == _results.length) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 16),
+                            child: Center(
+                              child: SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: BudsColors.primary,
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+                        return _HfResultCard(model: _results[i]);
+                      },
+                    ),
                   ),
           ),
         ],
@@ -1407,93 +1784,11 @@ class _HfResultCard extends StatelessWidget {
   }
 
   void _showDetails(BuildContext context) {
-    final c = BudsColors.of(context);
-    final parts = model.id.split('/');
-    final repoName = parts.length > 1 ? parts.last : model.id;
-    final ownerName = parts.length > 1 ? parts.first : '';
-    final visibleTags = model.tags.where((t) => !t.contains(':')).take(4).toList();
-
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) => Container(
-        decoration: BoxDecoration(
-          color: c.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        ),
-        padding: EdgeInsets.fromLTRB(24, 0, 24, MediaQuery.of(context).padding.bottom + 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 12, bottom: 20),
-                child: Container(
-                  width: 40, height: 4,
-                  decoration: BoxDecoration(color: c.border, borderRadius: BorderRadius.circular(2)),
-                ),
-              ),
-            ),
-            Row(
-              children: [
-                SvgPicture.asset('assets/hf_logo.svg', width: 44, height: 44),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(repoName,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 17, fontWeight: FontWeight.w700)),
-                      if (ownerName.isNotEmpty)
-                        Text(ownerName,
-                            style: GoogleFonts.poppins(color: const Color(0xFF8B6000), fontSize: 11, fontWeight: FontWeight.w500)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            _DetailRow(icon: HugeIcons.strokeRoundedDownload01, label: 'Downloads', value: _fmtCount(model.downloads)),
-            _DetailRow(icon: HugeIcons.strokeRoundedFavourite, label: 'Likes', value: _fmtCount(model.likes)),
-            _DetailRow(icon: HugeIcons.strokeRoundedCode, label: 'Format', value: 'GGUF'),
-            _DetailRow(icon: HugeIcons.strokeRoundedLink01, label: 'Repository', value: model.id),
-            if (visibleTags.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    HugeIcon(icon: HugeIcons.strokeRoundedTag01, color: c.textMuted, size: 16),
-                    const SizedBox(width: 10),
-                    SizedBox(
-                      width: 90,
-                      child: Text('Tags',
-                          style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12, fontWeight: FontWeight.w500)),
-                    ),
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: visibleTags.map((t) => Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: BudsColors.primary.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(t,
-                              style: GoogleFonts.poppins(color: BudsColors.primary, fontSize: 10)),
-                        )).toList(),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ),
+      builder: (_) => _HfDetailsSheet(model: model),
     );
   }
 
@@ -1503,90 +1798,110 @@ class _HfResultCard extends StatelessWidget {
     final parts = model.id.split('/');
     final repoName = parts.length > 1 ? parts.last : model.id;
     final ownerName = parts.length > 1 ? parts.first : '';
-
     return GestureDetector(
       onTap: () => _showDetails(context),
       child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(14),
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
         decoration: BoxDecoration(
           color: c.surfaceHigh,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(color: c.border),
         ),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: BudsColors.primary.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: BudsColors.primary.withValues(alpha: 0.2)),
-              ),
-              child: Center(
-                child: Text(
-                  repoName.isNotEmpty ? repoName[0].toUpperCase() : '?',
-                  style: GoogleFonts.poppins(
-                    color: BudsColors.primary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(repoName,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 13, fontWeight: FontWeight.w600)),
-                  if (ownerName.isNotEmpty)
-                    Text(ownerName,
-                        style: GoogleFonts.poppins(color: c.textMuted, fontSize: 11)),
-                  Row(
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                _HfAvatar(author: ownerName, size: 36),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      HugeIcon(icon: HugeIcons.strokeRoundedDownload01, color: c.textMuted, size: 11),
-                      const SizedBox(width: 3),
-                      Text('${_fmtCount(model.downloads)} downloads',
-                          style: GoogleFonts.poppins(color: c.textMuted, fontSize: 10)),
+                      Text(
+                        repoName,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: GoogleFonts.poppins(
+                          color: c.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          height: 1.2,
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          if (ownerName.isNotEmpty) ...[
+                            Text(
+                              ownerName,
+                              style: GoogleFonts.poppins(
+                                color: c.textMuted,
+                                fontSize: 10,
+                              ),
+                            ),
+                            Text(' · ',
+                                style: GoogleFonts.poppins(
+                                    color: c.textMuted, fontSize: 10)),
+                          ],
+                          HugeIcon(
+                              icon: HugeIcons.strokeRoundedDownload01,
+                              color: c.textMuted,
+                              size: 10),
+                          const SizedBox(width: 2),
+                          Text(
+                            _fmtCount(model.downloads),
+                            style: GoogleFonts.poppins(
+                                color: c.textMuted, fontSize: 10),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Consumer<ModelsState>(
-              builder: (_, state, __) {
-                final busy = state.activeDownload != null;
-                return GestureDetector(
-                  onTap: busy
-                      ? null
-                      : () {
-                          Navigator.pop(context);
-                          state.downloadBestVariant(model.id, modelName: model.id.split('/').last);
-                        },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: busy ? c.surfaceHigh : BudsColors.primary,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: busy ? c.border : BudsColors.primary),
-                    ),
-                    child: Text(
-                      busy ? 'Busy' : 'Get',
-                      style: GoogleFonts.poppins(
-                        color: busy ? c.textMuted : Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                ),
+                const SizedBox(width: 8),
+                Consumer<ModelsState>(
+                  builder: (_, state, __) {
+                    final busy = state.activeDownload != null;
+                    return GestureDetector(
+                      onTap: busy
+                          ? null
+                          : () {
+                              Navigator.pop(context);
+                              state.downloadBestVariant(model.id,
+                                  modelName: repoName);
+                            },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: busy ? c.surfaceHigh : BudsColors.primary,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                              color: busy ? c.border : BudsColors.primary),
+                        ),
+                        child: Text(
+                          busy ? 'Busy' : 'Get',
+                          style: GoogleFonts.poppins(
+                            color: busy ? c.textMuted : Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                );
-              },
+                    );
+                  },
+                ),
+              ],
             ),
+            if (model.isGated) ...[
+              const SizedBox(height: 6),
+              const _CompatBanner(
+                message: 'Requires HF Token to download',
+                color: Color(0xFFF39C12),
+              ),
+            ],
           ],
         ),
       ),
@@ -1607,12 +1922,17 @@ class _RemoteModelSheetState extends State<_RemoteModelSheet> {
   final _ctrl = TextEditingController();
   bool _testing = false;
   bool? _connected;
+  bool _hasSaved = false;
 
   @override
   void initState() {
     super.initState();
     final existing = context.read<SettingsState>().remoteModelAddress;
-    if (existing != null) _ctrl.text = existing;
+    if (existing != null) {
+      _ctrl.text = existing;
+      _hasSaved = true;
+    }
+    _ctrl.addListener(() => setState(() {}));
   }
 
   @override
@@ -1629,18 +1949,37 @@ class _RemoteModelSheetState extends State<_RemoteModelSheet> {
       _connected = null;
     });
     final ok = await RemoteLlmService().testConnection(addr);
-    if (mounted) setState(() {
-      _testing = false;
-      _connected = ok;
-    });
+    if (mounted) {
+      setState(() {
+        _testing = false;
+        _connected = ok;
+      });
+    }
+  }
+
+  void _save() {
+    final addr = _ctrl.text.trim();
+    if (addr.isEmpty) return;
+    context.read<SettingsState>().set((s) => s.remoteModelAddress = addr);
+    Navigator.pop(context);
+  }
+
+  void _remove() {
+    context.read<SettingsState>().set((s) => s.remoteModelAddress = null);
+    Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
+    final hasText = _ctrl.text.trim().isNotEmpty;
+    final statusColor = _connected == null
+        ? null
+        : (_connected! ? BudsColors.success : BudsColors.error);
+
     return Padding(
       padding: EdgeInsets.fromLTRB(
-          20, 16, 20, MediaQuery.of(context).viewInsets.bottom + 32),
+          24, 12, 24, MediaQuery.of(context).viewInsets.bottom + 32),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1655,86 +1994,83 @@ class _RemoteModelSheetState extends State<_RemoteModelSheet> {
               ),
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 20),
           Text('Remote Model',
               style: GoogleFonts.poppins(
                   color: c.textPrimary,
-                  fontSize: 16,
+                  fontSize: 17,
                   fontWeight: FontWeight.w600)),
-          const SizedBox(height: 4),
-          Text('Connect to a llama.cpp server on your network.',
+          const SizedBox(height: 2),
+          Text('llama.cpp server on your network',
               style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12)),
-          const SizedBox(height: 16),
+          const SizedBox(height: 20),
           TextField(
             controller: _ctrl,
             keyboardType: TextInputType.url,
-            onChanged: (_) => setState(() => _connected = null),
+            autofocus: !_hasSaved,
             style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 14),
             decoration: const InputDecoration(hintText: '192.168.1.10:8080'),
           ),
-          const SizedBox(height: 12),
-          if (_connected != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
-                children: [
-                  HugeIcon(
-                    icon: _connected!
-                        ? HugeIcons.strokeRoundedTick01
-                        : HugeIcons.strokeRoundedAlert02,
-                    color: _connected! ? BudsColors.success : BudsColors.error,
-                    size: 16,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    _connected!
-                        ? 'Server reachable'
-                        : 'Could not reach server',
-                    style: GoogleFonts.poppins(
-                      color:
-                          _connected! ? BudsColors.success : BudsColors.error,
+          if (_connected != null) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                      color: statusColor, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  _connected! ? 'Server reachable' : 'Unreachable',
+                  style: GoogleFonts.poppins(
+                      color: statusColor,
                       fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
+                      fontWeight: FontWeight.w500),
+                ),
+              ],
             ),
+          ],
+          const SizedBox(height: 20),
           Row(
             children: [
               Expanded(
-                child: OutlinedButton(
-                  onPressed: _testing ? null : _test,
+                child: FilledButton(
+                  onPressed: hasText && !_testing ? _test : null,
                   child: _testing
                       ? const SizedBox(
                           width: 16,
                           height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white),
                         )
-                      : const Text('Test Connection'),
+                      : const Text('Test'),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: FilledButton(
-                  onPressed: () {
-                    final addr = _ctrl.text.trim();
-                    if (addr.isEmpty) return;
-                    context
-                        .read<SettingsState>()
-                        .set((s) => s.remoteModelAddress = addr);
-                    Navigator.pop(context);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Remote model saved: $addr'),
-                        backgroundColor: BudsColors.success,
-                      ),
-                    );
-                  },
+                  onPressed: hasText ? _save : null,
                   child: const Text('Save'),
                 ),
               ),
             ],
           ),
+          if (_hasSaved) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton(
+                onPressed: _remove,
+                child: Text(
+                  'Remove Remote Model',
+                  style: GoogleFonts.poppins(
+                      color: BudsColors.error, fontSize: 13),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
