@@ -1,7 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'app/colors.dart';
 import 'app/theme.dart';
@@ -85,23 +84,6 @@ class _ModelLoadingOverlayState extends State<_ModelLoadingOverlay>
                       BudsColors.primary,
                       BlendMode.srcIn,
                     ),
-                  ),
-                ),
-                const SizedBox(height: 28),
-                Text(
-                  'Loading model…',
-                  style: GoogleFonts.poppins(
-                    color: c.textPrimary,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'This may take a few seconds.',
-                  style: GoogleFonts.poppins(
-                    color: c.textMuted,
-                    fontSize: 12,
                   ),
                 ),
               ],

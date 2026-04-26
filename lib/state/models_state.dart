@@ -80,9 +80,14 @@ class ModelsState extends ChangeNotifier {
         return;
       }
 
-      // Pre-flight storage check using actual file size from HF API.
+      // Pre-flight storage + RAM check using actual file size from HF API.
       final compat = await _deviceService.check(file.size);
-      if (!compat.canDownload) {
+      if (compat.tooLargeForRam) {
+        _error = 'Model too large for device RAM. Use a smaller quantization.';
+        notifyListeners();
+        return;
+      }
+      if (!compat.hasStorage) {
         _error = 'Not enough storage. Free up space and try again.';
         notifyListeners();
         return;
@@ -162,6 +167,14 @@ class ModelsState extends ChangeNotifier {
       return false;
     }
 
+    // Hard RAM block — prevent crash before it happens.
+    final ramCompat = await _deviceService.check(model.size);
+    if (ramCompat.tooLargeForRam) {
+      _error = 'Model too large for device RAM. Use a smaller quantization.';
+      notifyListeners();
+      return false;
+    }
+
     // Stop any in-progress generation before touching the model bridge.
     // Unloading while a stream is active crashes the EventChannel.
     await _chatState?.stopGeneration();
@@ -194,6 +207,7 @@ class ModelsState extends ChangeNotifier {
     if (success) {
       _loadedPath = model.localPath;
       _error = null;
+      _chatState?.setCurrentModelId(model.modelId);
       await _llmService.warmUp();
     } else {
       _error = 'Load failed. Try a smaller model or lower GPU layers in Settings.';
@@ -223,6 +237,7 @@ class ModelsState extends ChangeNotifier {
     if (_loadedPath == model.localPath) {
       await _llmService.unloadModel();
       _loadedPath = null;
+      _chatState?.setCurrentModelId(null);
     }
 
     _localModels.removeWhere((m) => m.localPath == model.localPath);

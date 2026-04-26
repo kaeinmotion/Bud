@@ -282,15 +282,31 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             }
 
             var tokenBuffer = [CChar](repeating: 0, count: 256)
+            var batch = ""
+            var lastFlush = DispatchTime.now()
 
             while !self.shouldStop {
                 let hasMore = llama_generate_stream_next(&tokenBuffer, Int32(tokenBuffer.count))
                 if hasMore {
-                    let token = String(cString: tokenBuffer)
-                    DispatchQueue.main.async { eventSink(token) }
+                    batch += String(cString: tokenBuffer)
+                    let now = DispatchTime.now()
+                    let elapsedMs = Double(now.uptimeNanoseconds - lastFlush.uptimeNanoseconds) / 1_000_000
+                    // Flush every 4 tokens or every 50ms — whichever comes first.
+                    if batch.count >= 4 || elapsedMs >= 50 {
+                        let toSend = batch
+                        batch = ""
+                        lastFlush = now
+                        DispatchQueue.main.async { eventSink(toSend) }
+                    }
                 } else {
                     break
                 }
+            }
+
+            // Flush any remaining tokens before closing the stream.
+            if !batch.isEmpty {
+                let toSend = batch
+                DispatchQueue.main.async { eventSink(toSend) }
             }
 
             llama_generate_stream_end()

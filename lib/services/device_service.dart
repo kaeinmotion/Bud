@@ -5,18 +5,20 @@ import 'package:flutter_llama/flutter_llama.dart';
 class DeviceCompat {
   final bool hasStorage;
   final bool isRiskyForRam;
+  final bool tooLargeForRam;
   final String? storageReason;
 
   const DeviceCompat({
     required this.hasStorage,
     required this.isRiskyForRam,
+    required this.tooLargeForRam,
     this.storageReason,
   });
 
-  bool get canDownload => hasStorage;
+  bool get canDownload => hasStorage && !tooLargeForRam;
 
   factory DeviceCompat.compatible() =>
-      const DeviceCompat(hasStorage: true, isRiskyForRam: false);
+      const DeviceCompat(hasStorage: true, isRiskyForRam: false, tooLargeForRam: false);
 
   static String fmt(int bytes) {
     if (bytes >= 1024 * 1024 * 1024) {
@@ -42,8 +44,11 @@ class OptimalSettings {
 }
 
 class DeviceService {
-  static const _iosRamWarnBytes = 1500 * 1024 * 1024;
   static const _storageFactor = 1.25;
+  // Warn when model exceeds 65% of device RAM — leaves room for OS + KV cache.
+  static const _ramWarnFraction = 0.65;
+  // OS + runtime overhead reserved from RAM for hard-block threshold.
+  static const _osOverheadBytes = 1500 * 1024 * 1024; // 1.5 GB
 
   Future<DeviceCompat> check(int modelSizeBytes) async {
     final freeMb = await DiskSpace.getFreeDiskSpace;
@@ -57,11 +62,26 @@ class DeviceService {
             ? 'Needs ${DeviceCompat.fmt(required)}, ${DeviceCompat.fmt(freeBytes)} free'
             : 'Storage unavailable';
 
-    final isRiskyForRam = Platform.isIOS && modelSizeBytes > _iosRamWarnBytes;
+    bool isRiskyForRam = false;
+    bool tooLargeForRam = false;
+    if (Platform.isIOS) {
+      try {
+        final caps = await FlutterLlama.instance.getDeviceCapabilities();
+        final warnThreshold = (caps.totalRamBytes * _ramWarnFraction).toInt();
+        isRiskyForRam = modelSizeBytes > warnThreshold;
+        // Hard block: model exceeds usable RAM (total minus OS overhead).
+        tooLargeForRam = modelSizeBytes > (caps.totalRamBytes - _osOverheadBytes);
+      } catch (_) {
+        // Fallback: warn models > 3 GB and hard-block > 5 GB if we can't read device RAM.
+        isRiskyForRam = modelSizeBytes > 3 * 1024 * 1024 * 1024;
+        tooLargeForRam = modelSizeBytes > 5 * 1024 * 1024 * 1024;
+      }
+    }
 
     return DeviceCompat(
       hasStorage: hasStorage,
       isRiskyForRam: isRiskyForRam,
+      tooLargeForRam: tooLargeForRam,
       storageReason: storageReason,
     );
   }

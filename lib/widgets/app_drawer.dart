@@ -31,7 +31,7 @@ class AppDrawer extends StatelessWidget {
           children: [
             const _DrawerHeader(),
             const SizedBox(height: 8),
-            _newChatItem(context),
+            _newChatItem(context, active == DrawerItem.chat),
             _item(context, DrawerItem.chats,
                 HugeIcons.strokeRoundedMessageMultiple01, 'Chats'),
             _item(context, DrawerItem.buds, HugeIcons.strokeRoundedBot, 'Buds'),
@@ -50,7 +50,7 @@ class AppDrawer extends StatelessWidget {
     );
   }
 
-  Widget _newChatItem(BuildContext context) {
+  Widget _newChatItem(BuildContext context, bool isActive) {
     final c = BudsColors.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
@@ -63,28 +63,45 @@ class AppDrawer extends StatelessWidget {
             Navigator.pushReplacement(context, _fade(const ChatScreen()));
           }
         },
-        child: Container(
-          decoration: BoxDecoration(borderRadius: BorderRadius.circular(14)),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: [
-                HugeIcon(
-                  icon: HugeIcons.strokeRoundedCommentAdd01,
-                  color: c.textMuted,
-                  size: 22,
-                ),
-                const SizedBox(width: 14),
-                Text(
-                  'New Chat',
-                  style: GoogleFonts.poppins(
-                    color: c.textPrimary,
-                    fontWeight: FontWeight.w400,
-                    fontSize: 14,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Row(
+            children: [
+              AnimatedOpacity(
+                opacity: isActive ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 220),
+                child: Container(
+                  width: 3,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    color: BudsColors.primary,
+                    borderRadius: BorderRadius.circular(3),
+                    boxShadow: [
+                      BoxShadow(
+                        color: BudsColors.primary.withValues(alpha: 0.5),
+                        blurRadius: 6,
+                        spreadRadius: 0,
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 11),
+              HugeIcon(
+                icon: HugeIcons.strokeRoundedCommentAdd01,
+                color: isActive ? BudsColors.primary : c.textMuted,
+                size: 22,
+              ),
+              const SizedBox(width: 14),
+              Text(
+                'New Chat',
+                style: GoogleFonts.poppins(
+                  color: isActive ? BudsColors.primary : c.textPrimary,
+                  fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
+                  fontSize: 14,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -100,16 +117,6 @@ class AppDrawer extends StatelessWidget {
       label: label,
       onTap: () {
         HapticFeedback.lightImpact();
-        if (item == DrawerItem.chats) {
-          Navigator.pop(context);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Chat history coming soon'),
-              duration: Duration(seconds: 2),
-            ),
-          );
-          return;
-        }
         Navigator.pop(context);
         if (item == active) return;
         _navigate(context, item);
@@ -200,38 +207,50 @@ class _AnimatedDrawerItemState extends State<_AnimatedDrawerItem>
         scale: _scale,
         child: GestureDetector(
           onTap: _handleTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            decoration: BoxDecoration(
-              color: isActive
-                  ? BudsColors.primary.withValues(alpha: 0.15)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              child: Row(
-                children: [
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    child: HugeIcon(
-                      key: ValueKey(isActive),
-                      icon: widget.icon,
-                      color: isActive ? BudsColors.primary : c.textMuted,
-                      size: 22,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(
+              children: [
+                // LED indicator — left side of icon
+                AnimatedOpacity(
+                  opacity: isActive ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 220),
+                  child: Container(
+                    width: 3,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      color: BudsColors.primary,
+                      borderRadius: BorderRadius.circular(3),
+                      boxShadow: [
+                        BoxShadow(
+                          color: BudsColors.primary.withValues(alpha: 0.5),
+                          blurRadius: 6,
+                          spreadRadius: 0,
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 14),
-                  Text(
-                    widget.label,
-                    style: GoogleFonts.poppins(
-                      color: isActive ? BudsColors.primary : c.textPrimary,
-                      fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
-                      fontSize: 14,
-                    ),
+                ),
+                const SizedBox(width: 11),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  child: HugeIcon(
+                    key: ValueKey(isActive),
+                    icon: widget.icon,
+                    color: isActive ? BudsColors.primary : c.textMuted,
+                    size: 22,
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 14),
+                Text(
+                  widget.label,
+                  style: GoogleFonts.poppins(
+                    color: isActive ? BudsColors.primary : c.textPrimary,
+                    fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
+                    fontSize: 14,
+                  ),
+                ),
+              ],
             ),
           ),
         ),

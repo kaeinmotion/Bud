@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../app/colors.dart';
 import '../state/chat_state.dart';
 import '../state/models_state.dart';
@@ -83,6 +86,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   AppBar _buildAppBar(BuildContext context) {
     final showMem = context.select<SettingsState, bool>((s) => s.displayMemoryUsage);
+
     return AppBar(
       leading: Builder(
         builder: (ctx) => IconButton(
@@ -118,18 +122,22 @@ class _ChatScreenState extends State<ChatScreen> {
 
         final hasLocal = models.loadedPath != null;
         final hasRemote = remoteAddr != null && remoteAddr.isNotEmpty;
-
-        if (!hasLocal && !hasRemote) {
-          return _EmptyState(onDownload: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const ModelsScreen()),
-            );
-          });
-        }
+        final canChat = hasLocal || hasRemote;
 
         return Consumer<ChatState>(
           builder: (_, chat, __) {
+            // Only show the download prompt when there are no messages AND no
+            // model is loaded. If the user is browsing history (messages exist)
+            // we always show the conversation regardless of model state.
+            if (!canChat && chat.messages.isEmpty) {
+              return _EmptyState(onDownload: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ModelsScreen()),
+                );
+              });
+            }
+
             return Column(
               children: [
                 if (chat.error != null)
@@ -147,16 +155,20 @@ class _ChatScreenState extends State<ChatScreen> {
                             controller: _scrollController,
                             padding: EdgeInsets.fromLTRB(
                               16,
-                              MediaQuery.of(context).padding.top + kToolbarHeight + 8,
+                              MediaQuery.of(context).padding.top +
+                                  kToolbarHeight +
+                                  8,
                               16,
                               16,
                             ),
                             itemCount: chat.messages.length,
                             itemBuilder: (_, i) => _Bubble(
                               message: chat.messages[i],
-                              streamingNotifier: (i == chat.messages.length - 1 && chat.isGenerating)
+                              streamingNotifier: (i == chat.messages.length - 1 &&
+                                      chat.isGenerating)
                                   ? context.read<ChatState>().streamingContent
                                   : null,
+                              isLast: i == chat.messages.length - 1,
                             ),
                           ),
                         ),
@@ -450,13 +462,14 @@ class _SendButton extends StatelessWidget {
 class _Bubble extends StatelessWidget {
   final ChatMessage message;
   final ValueNotifier<String>? streamingNotifier;
-  const _Bubble({required this.message, this.streamingNotifier});
+  final bool isLast;
+  const _Bubble({required this.message, this.streamingNotifier, this.isLast = false});
 
   @override
   Widget build(BuildContext context) {
     return message.role == MessageRole.user
         ? _UserBubble(message: message)
-        : _AssistantText(message: message, streamingNotifier: streamingNotifier);
+        : _AssistantText(message: message, streamingNotifier: streamingNotifier, isLast: isLast);
   }
 }
 
@@ -500,12 +513,11 @@ class _UserBubble extends StatelessWidget {
 class _AssistantText extends StatelessWidget {
   final ChatMessage message;
   final ValueNotifier<String>? streamingNotifier;
-  const _AssistantText({required this.message, this.streamingNotifier});
+  final bool isLast;
+  const _AssistantText({required this.message, this.streamingNotifier, this.isLast = false});
 
   @override
   Widget build(BuildContext context) {
-    // Active streaming bubble: use ValueListenableBuilder so only this widget
-    // rebuilds per token — Consumer<ChatState> stays quiet during generation.
     if (message.isStreaming && streamingNotifier != null) {
       return ValueListenableBuilder<String>(
         valueListenable: streamingNotifier!,
@@ -517,30 +529,112 @@ class _AssistantText extends StatelessWidget {
 
   Widget _buildContent(BuildContext context, String content, {required bool isStreaming}) {
     if (content.isEmpty && !isStreaming) return const SizedBox.shrink();
+    final c = BudsColors.of(context);
     final showDots = content.isEmpty && isStreaming;
+
+    final sheet = MarkdownStyleSheet(
+      p: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, height: 1.7),
+      strong: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, height: 1.7, fontWeight: FontWeight.w700),
+      em: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, height: 1.7, fontStyle: FontStyle.italic),
+      h1: GoogleFonts.poppins(color: c.textPrimary, fontSize: 22, fontWeight: FontWeight.w700, height: 1.4),
+      h2: GoogleFonts.poppins(color: c.textPrimary, fontSize: 19, fontWeight: FontWeight.w700, height: 1.4),
+      h3: GoogleFonts.poppins(color: c.textPrimary, fontSize: 17, fontWeight: FontWeight.w600, height: 1.4),
+      h4: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, fontWeight: FontWeight.w600, height: 1.4),
+      code: GoogleFonts.sourceCodePro(color: BudsColors.primary, fontSize: 13, backgroundColor: c.surfaceHigh),
+      codeblockDecoration: BoxDecoration(
+        color: c.surfaceHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: c.border),
+      ),
+      codeblockPadding: const EdgeInsets.all(12),
+      blockquoteDecoration: BoxDecoration(border: Border(left: BorderSide(color: c.border, width: 3))),
+      blockquotePadding: const EdgeInsets.only(left: 12),
+      blockquote: GoogleFonts.poppins(color: c.textMuted, fontSize: 14, height: 1.6),
+      listBullet: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15),
+      tableHead: GoogleFonts.poppins(color: c.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
+      tableBody: GoogleFonts.poppins(color: c.textPrimary, fontSize: 13),
+      tableBorder: TableBorder.all(color: c.border, width: 0.8),
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      a: GoogleFonts.poppins(color: BudsColors.primary, fontSize: 15, decoration: TextDecoration.underline),
+      horizontalRuleDecoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: 1))),
+    );
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 8, 24, 16),
-      child: showDots
-          ? const _StreamingDots()
-          // Use plain Text during streaming — SelectableText recomputes selection
-          // geometry on every character, which is wasted work mid-generation.
-          : isStreaming
-              ? Text(
-                  content,
-                  style: GoogleFonts.poppins(
-                    color: BudsColors.of(context).textPrimary,
-                    fontSize: 15,
-                    height: 1.7,
+      padding: const EdgeInsets.fromLTRB(0, 8, 24, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showDots)
+            const Padding(padding: EdgeInsets.only(bottom: 12), child: _StreamingDots())
+          else
+            MarkdownBody(
+              data: content,
+              selectable: !isStreaming,
+              onTapLink: (_, href, __) async {
+                if (href == null) return;
+                final uri = Uri.tryParse(href);
+                if (uri != null) await launchUrl(uri, mode: LaunchMode.externalApplication);
+              },
+              styleSheet: sheet,
+            ),
+          // Action buttons — shown only on completed messages
+          if (!isStreaming && content.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 8),
+              child: Row(
+                children: [
+                  _MessageAction(
+                    icon: HugeIcons.strokeRoundedCopy01,
+                    tooltip: 'Copy',
+                    onTap: () async {
+                      await Clipboard.setData(ClipboardData(text: content));
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Copied'), duration: Duration(seconds: 1)),
+                        );
+                      }
+                    },
                   ),
-                )
-              : SelectableText(
-                  content,
-                  style: GoogleFonts.poppins(
-                    color: BudsColors.of(context).textPrimary,
-                    fontSize: 15,
-                    height: 1.7,
-                  ),
-                ),
+                  if (isLast) ...[
+                    const SizedBox(width: 8),
+                    _MessageAction(
+                      icon: HugeIcons.strokeRoundedRefresh,
+                      tooltip: 'Regenerate',
+                      onTap: () => context.read<ChatState>().regenerate(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MessageAction extends StatelessWidget {
+  final List<List<dynamic>> icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  const _MessageAction({required this.icon, required this.tooltip, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: c.surfaceHigh,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: c.border),
+          ),
+          child: HugeIcon(icon: icon, color: c.textMuted, size: 14),
+        ),
+      ),
     );
   }
 }

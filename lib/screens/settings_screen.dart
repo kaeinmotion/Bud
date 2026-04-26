@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../app/colors.dart';
 import '../app/constants.dart';
 import '../services/bud_storage.dart';
+import '../services/conversation_store.dart';
 import '../state/chat_state.dart';
 import '../state/settings_state.dart';
 import '../widgets/app_drawer.dart';
@@ -776,25 +777,32 @@ class _ExportSection extends StatelessWidget {
   }
 
   Future<void> _export(BuildContext context) async {
-    final history = context.read<ChatState>().history;
-    final current = context.read<ChatState>().messages;
+    final chatState = context.read<ChatState>();
+    final history = chatState.history;
+    final current = chatState.messages;
 
-    final allConversations = [
-      if (current.isNotEmpty)
-        {'title': 'Current', 'messages': current.map((m) => {'role': m.role.name, 'content': m.content}).toList()},
-      ...history.map((conv) => {
-            'title': conv.title,
-            'createdAt': conv.createdAt.toIso8601String(),
-            'messages': conv.messages
-                .map((m) => {'role': m.role.name, 'content': m.content})
-                .toList(),
-          }),
-    ];
+    final allConversations = <Map<String, dynamic>>[];
+    if (current.isNotEmpty) {
+      allConversations.add({
+        'title': 'Current',
+        'messages': current.map((m) => {'role': m.role.name, 'content': m.content}).toList(),
+      });
+    }
+    for (final conv in history) {
+      final msgs = await ConversationStore.loadMessages(conv.id);
+      allConversations.add({
+        'title': conv.title,
+        'createdAt': conv.createdAt.toIso8601String(),
+        'messages': msgs.map((m) => {'role': m.role.name, 'content': m.content}).toList(),
+      });
+    }
 
     if (allConversations.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No chats to export')),
-      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No chats to export')),
+        );
+      }
       return;
     }
 

@@ -119,6 +119,50 @@ class HfApiService {
     return files.first;
   }
 
+  Future<String?> getModelDescription(String modelId, {String? hfToken}) async {
+    try {
+      final dio = _buildDio(hfToken: hfToken);
+      final r = await dio.get<String>(
+        'https://huggingface.co/$modelId/raw/main/README.md',
+        options: Options(
+          receiveTimeout: const Duration(seconds: 10),
+          responseType: ResponseType.plain,
+        ),
+      );
+      return _parseReadme(r.data ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _parseReadme(String readme) {
+    var text = readme.trim();
+    // Strip YAML front matter
+    if (text.startsWith('---')) {
+      final end = text.indexOf('\n---', 3);
+      if (end != -1) text = text.substring(end + 4).trim();
+    }
+    text = text
+        .replaceAll('\r\n', '\n')
+        .replaceAll(RegExp(r'<[^>]+>', dotAll: true), '')    // strip HTML tags
+        .replaceAll(RegExp(r'^#+\s.*$', multiLine: true), '') // strip headings
+        .replaceAll(RegExp(r'!\[.*?\]\(.*?\)'), '')           // strip images
+        .replaceAll(RegExp(r'\[([^\]]+)\]\([^)]+\)'), r'$1') // strip links, keep text
+        .replaceAll(RegExp(r'[*_`]+'), '')                    // strip bold/italic/code
+        .replaceAll(RegExp(r'^ {2,}', multiLine: true), '')  // strip leading spaces per line
+        .replaceAll(RegExp(r' {2,}'), ' ')                   // collapse inline spaces
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')               // max 2 consecutive newlines
+        .trim();
+    // Drop lines that are only punctuation/dashes (table separators etc)
+    text = text
+        .split('\n')
+        .where((l) => l.trim().isNotEmpty && !RegExp(r'^[-|=\s]+$').hasMatch(l.trim()))
+        .join('\n')
+        .trim();
+    if (text.isEmpty) return null;
+    return text;
+  }
+
   String downloadUrl(String modelId, String filename) =>
       'https://huggingface.co/$modelId/resolve/main/$filename';
 }
