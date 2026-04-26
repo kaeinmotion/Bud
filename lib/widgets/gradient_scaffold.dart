@@ -1,6 +1,5 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import '../app/colors.dart';
 
 class GradientScaffold extends StatefulWidget {
@@ -97,23 +96,6 @@ class _GradientScaffoldState extends State<GradientScaffold>
                     color: BudsColors.primary,
                     opacity: isDark ? 0.08 : 0.06,
                     sizeFactor: 0.5,
-                  ),
-                ),
-                Positioned(
-                  right: -(MediaQuery.of(context).size.width * 0.55),
-                  top: MediaQuery.of(context).size.height * 0.38,
-                  child: ImageFiltered(
-                    imageFilter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-                    child: SvgPicture.asset(
-                      'assets/logo2.svg',
-                      width: MediaQuery.of(context).size.width * 1.4,
-                      height: MediaQuery.of(context).size.width * 1.4,
-                      colorFilter: ColorFilter.mode(
-                        BudsColors.primary.withValues(
-                            alpha: isDark ? 0.10 : 0.07),
-                        BlendMode.srcIn,
-                      ),
-                    ),
                   ),
                 ),
               ],

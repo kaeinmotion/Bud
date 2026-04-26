@@ -9,6 +9,7 @@ import '../services/llm_service.dart';
 import '../services/model_config_service.dart';
 import '../services/model_downloader.dart';
 import '../services/hf_api_service.dart';
+import 'chat_state.dart';
 import 'settings_state.dart';
 
 class ModelsState extends ChangeNotifier {
@@ -17,6 +18,8 @@ class ModelsState extends ChangeNotifier {
   final ModelDownloader _downloader = ModelDownloader();
   final HfApiService _api = HfApiService();
   final DeviceService _deviceService = DeviceService();
+
+  ChatState? _chatState;
 
   List<LocalModel> _localModels = [];
   String? _loadedPath;
@@ -30,6 +33,8 @@ class ModelsState extends ChangeNotifier {
   final Map<String, DeviceCompat> _compatCache = {};
 
   ModelsState(this._llmService, this._settings);
+
+  void setChatState(ChatState chatState) => _chatState = chatState;
 
   List<LocalModel> get localModels => List.unmodifiable(_localModels);
   String? get loadedPath => _loadedPath;
@@ -70,7 +75,7 @@ class ModelsState extends ChangeNotifier {
       final file = await _api.findQ4KM(modelId, hfToken: _settings.hfToken);
       _isLoading = false;
       if (file == null) {
-        _error = 'No compatible GGUF file found.';
+        _error = 'No GGUF variant found. Try a different model.';
         notifyListeners();
         return;
       }
@@ -78,7 +83,7 @@ class ModelsState extends ChangeNotifier {
       // Pre-flight storage check using actual file size from HF API.
       final compat = await _deviceService.check(file.size);
       if (!compat.canDownload) {
-        _error = compat.storageReason ?? 'Not enough storage.';
+        _error = 'Not enough storage. Free up space and try again.';
         notifyListeners();
         return;
       }
@@ -92,7 +97,7 @@ class ModelsState extends ChangeNotifier {
       );
     } catch (e) {
       _isLoading = false;
-      _error = 'Failed to fetch model info: $e';
+      _error = 'Connection failed. Check your internet and try again.';
       notifyListeners();
     }
   }
@@ -140,7 +145,7 @@ class ModelsState extends ChangeNotifier {
       await _persistModels();
     } catch (e) {
       if (e.toString().contains('cancelled')) return;
-      _error = 'Download failed';
+      _error = 'Download failed. Tap to retry.';
     } finally {
       _activeDownload = null;
       _activeDownloadFilename = null;
@@ -152,10 +157,14 @@ class ModelsState extends ChangeNotifier {
   Future<bool> loadModel(LocalModel model) async {
     if (_isLoading) return false;
     if (!File(model.localPath).existsSync()) {
-      _error = 'Model file missing. Re-download required.';
+      _error = 'Model file missing. Re-download to use it.';
       notifyListeners();
       return false;
     }
+
+    // Stop any in-progress generation before touching the model bridge.
+    // Unloading while a stream is active crashes the EventChannel.
+    await _chatState?.stopGeneration();
 
     _error = null;
     _isLoading = true;
@@ -187,7 +196,7 @@ class ModelsState extends ChangeNotifier {
       _error = null;
       await _llmService.warmUp();
     } else {
-      _error = 'Load failed. Device may not have enough RAM for this model.';
+      _error = 'Load failed. Try a smaller model or lower GPU layers in Settings.';
     }
 
     _isLoading = false;

@@ -58,6 +58,12 @@ class LlmService {
     return success;
   }
 
+  Future<void> stopGeneration() async {
+    try {
+      await _llama.stopGeneration();
+    } catch (_) {}
+  }
+
   Stream<String> chat(String prompt) {
     if (!_loaded) throw StateError('No model loaded');
 

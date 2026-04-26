@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -72,6 +73,8 @@ class ChatState extends ChangeNotifier {
   List<ChatConversation> _history = [];
   bool _isGenerating = false;
   String? _error;
+  StreamSubscription<String>? _generationSub;
+  Completer<void>? _generationCompleter;
 
   // Fine-grained notifier for the active streaming bubble — bypasses Consumer<ChatState>
   // so the full message list doesn't rebuild on every token.
@@ -116,14 +119,26 @@ class ChatState extends ChangeNotifier {
           ? _remoteLlmService.chat(userText, remoteAddress!)
           : _llmService.chat(prompt);
 
-      await for (final token in tokenStream) {
-        buffer.write(token);
-        // Update only the streaming notifier — no notifyListeners() per token.
-        // The Consumer<ChatState> stays quiet until generation completes.
-        streamingContent.value = buffer.toString();
-      }
+      _generationCompleter = Completer<void>();
+      _generationSub = tokenStream.listen(
+        (token) {
+          buffer.write(token);
+          streamingContent.value = buffer.toString();
+        },
+        onDone: () => _generationCompleter?.complete(),
+        onError: (e) => _generationCompleter?.completeError(e),
+        cancelOnError: true,
+      );
+      await _generationCompleter!.future;
     } catch (e) {
-      _error = e.toString().replaceFirst('Exception: ', '');
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      // Cancellation is not an error worth showing
+      if (!msg.contains('cancel') && !msg.contains('Cancel')) {
+        _error = msg;
+      }
+    } finally {
+      _generationSub = null;
+      _generationCompleter = null;
     }
 
     streamingContent.value = '';
@@ -137,6 +152,16 @@ class ChatState extends ChangeNotifier {
     }
     notifyListeners();
     _persistActiveSession();
+  }
+
+  Future<void> stopGeneration() async {
+    if (!_isGenerating) return;
+    await _generationSub?.cancel();
+    _generationSub = null;
+    // Unblock sendMessage which is awaiting _generationCompleter.future
+    _generationCompleter?.complete();
+    _generationCompleter = null;
+    await _llmService.stopGeneration();
   }
 
   // Builds a ChatML-formatted prompt from the current message history.

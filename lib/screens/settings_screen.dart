@@ -93,43 +93,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _ExportSection(),
             if (!kReleaseMode) const _SectionHeader('Debug'),
             if (!kReleaseMode) _DebugLogSection(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  icon: const HugeIcon(
-                    icon: HugeIcons.strokeRoundedRefresh,
-                    color: Colors.white,
-                    size: 18,
-                  ),
-                  label: Text('Reset to Recommended',
-                      style: GoogleFonts.poppins(
-                          fontSize: 14, fontWeight: FontWeight.w500)),
-                  onPressed: () async {
-                    await s.resetToOptimal();
-                    _contextCtrl.text = s.contextSize.toString();
-                    if (ctx.mounted) {
-                      ScaffoldMessenger.of(ctx).showSnackBar(
-                        const SnackBar(content: Text('Reset to device-optimal settings')),
-                      );
-                    }
-                  },
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: () => _save(ctx, s),
-                  child: Text('Save Settings',
-                      style: GoogleFonts.poppins(
-                          fontSize: 15, fontWeight: FontWeight.w600)),
-                ),
-              ),
-            ),
+            const _SectionHeader('Danger Zone', danger: true),
+            _DangerZoneSection(s: s, contextCtrl: _contextCtrl, onSave: () => _save(ctx, s)),
           ],
         ),
       ),
@@ -141,7 +106,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 class _SectionHeader extends StatelessWidget {
   final String title;
-  const _SectionHeader(this.title);
+  final bool danger;
+  const _SectionHeader(this.title, {this.danger = false});
 
   @override
   Widget build(BuildContext context) {
@@ -150,7 +116,7 @@ class _SectionHeader extends StatelessWidget {
       child: Text(
         title.toUpperCase(),
         style: GoogleFonts.poppins(
-          color: BudsColors.of(context).textMuted,
+          color: danger ? BudsColors.error : BudsColors.of(context).textMuted,
           fontSize: 11,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.8,
@@ -933,6 +899,51 @@ class _DebugLogSection extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _DangerZoneSection extends StatelessWidget {
+  final SettingsState s;
+  final TextEditingController contextCtrl;
+  final VoidCallback onSave;
+  const _DangerZoneSection({required this.s, required this.contextCtrl, required this.onSave});
+
+  @override
+  Widget build(BuildContext context) {
+    return FloatingCard(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Column(
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: onSave,
+              child: Text('Save Settings',
+                  style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.w600)),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: BudsColors.error),
+              icon: const HugeIcon(icon: HugeIcons.strokeRoundedRefresh, color: Colors.white, size: 18),
+              label: Text('Reset Defaults',
+                  style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w500)),
+              onPressed: () async {
+                await s.resetToOptimal();
+                contextCtrl.text = s.contextSize.toString();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Reset to device-optimal settings')),
+                  );
+                }
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

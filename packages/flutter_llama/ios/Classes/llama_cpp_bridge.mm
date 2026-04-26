@@ -416,11 +416,9 @@ void llama_cpp_bridge_free_model() {
     NSLog(@"[llama_cpp_bridge] Model freed successfully");
 }
 
-// Stop generation
+// Stop generation — intentionally lock-free so it takes effect immediately
+// without waiting for the current llama_decode call to release g_mutex.
 void llama_stop_generation() {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    
-    NSLog(@"[llama_cpp_bridge] Stopping generation");
     g_should_stop = true;
 }
 

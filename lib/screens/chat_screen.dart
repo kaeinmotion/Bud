@@ -130,13 +130,14 @@ class _ChatScreenState extends State<ChatScreen> {
 
         return Consumer<ChatState>(
           builder: (_, chat, __) {
-            _scrollToBottom();
             return Column(
               children: [
                 if (chat.error != null)
-                  _ErrorBanner(
-                    message: chat.error!,
-                    onDismiss: chat.dismissError,
+                  RepaintBoundary(
+                    child: _ErrorBanner(
+                      message: chat.error!,
+                      onDismiss: chat.dismissError,
+                    ),
                   ),
                 Expanded(
                   child: chat.messages.isEmpty
@@ -210,33 +211,60 @@ class _ErrorBanner extends StatelessWidget {
   final VoidCallback onDismiss;
   const _ErrorBanner({required this.message, required this.onDismiss});
 
+  String get _hint {
+    final m = message.toLowerCase();
+    if (m.contains('no model') || m.contains('not loaded')) return 'Go to Models and load one.';
+    if (m.contains('reload') || m.contains('reloading')) return 'Open Models and tap Load.';
+    if (m.contains('no response')) return 'Try reloading the model in Models.';
+    if (m.contains('ram') || m.contains('memory')) return 'Try a smaller model.';
+    if (m.contains('connection') || m.contains('network')) return 'Check your internet connection.';
+    return 'Tap × to dismiss.';
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
       decoration: BoxDecoration(
-        color: c.surface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border(
-          left: const BorderSide(color: BudsColors.error, width: 3),
-          top: BorderSide(color: c.border, width: 0.5),
-          right: BorderSide(color: c.border, width: 0.5),
-          bottom: BorderSide(color: c.border, width: 0.5),
-        ),
+        color: BudsColors.error.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: BudsColors.error.withValues(alpha: 0.25)),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: HugeIcon(
+              icon: HugeIcons.strokeRoundedAlert02,
+              color: BudsColors.error,
+              size: 16,
+            ),
+          ),
+          const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              message,
-              style: GoogleFonts.poppins(
-                color: c.textPrimary,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  message,
+                  style: GoogleFonts.poppins(
+                    color: c.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  _hint,
+                  style: GoogleFonts.poppins(
+                    color: c.textMuted,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
             ),
           ),
           GestureDetector(
@@ -246,7 +274,7 @@ class _ErrorBanner extends StatelessWidget {
               child: HugeIcon(
                 icon: HugeIcons.strokeRoundedCancel01,
                 color: c.textMuted,
-                size: 16,
+                size: 15,
               ),
             ),
           ),
@@ -340,7 +368,7 @@ class _InputBar extends StatelessWidget {
             Expanded(
               child: TextField(
                 controller: controller,
-                enabled: canChat && !isGenerating,
+                enabled: canChat,
                 maxLines: 5,
                 minLines: 1,
                 textInputAction: TextInputAction.newline,
@@ -365,6 +393,7 @@ class _InputBar extends StatelessWidget {
                 enabled: canChat && !isGenerating,
                 isGenerating: isGenerating,
                 onTap: onSend,
+                onStop: () => context.read<ChatState>().stopGeneration(),
               ),
             ),
           ],
@@ -378,38 +407,31 @@ class _SendButton extends StatelessWidget {
   final bool enabled;
   final bool isGenerating;
   final VoidCallback onTap;
+  final VoidCallback onStop;
 
   const _SendButton({
     required this.enabled,
     required this.isGenerating,
     required this.onTap,
+    required this.onStop,
   });
 
   @override
   Widget build(BuildContext context) {
     final active = enabled || isGenerating;
     return GestureDetector(
-      onTap: active ? onTap : null,
+      onTap: isGenerating ? onStop : (active ? onTap : null),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         width: 38,
         height: 38,
         decoration: BoxDecoration(
-          color: active
-              ? BudsColors.primary
-              : BudsColors.of(context).border,
+          color: active ? BudsColors.primary : BudsColors.of(context).border,
           shape: BoxShape.circle,
         ),
         child: Center(
           child: isGenerating
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
+              ? const Icon(Icons.stop_rounded, color: Colors.white, size: 20)
               : SvgPicture.asset(
                   'assets/sent.svg',
                   width: 20,
