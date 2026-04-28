@@ -294,45 +294,201 @@ class _ErrorBanner extends StatelessWidget {
   }
 }
 
-class _EmptyState extends StatelessWidget {
+class _EmptyState extends StatefulWidget {
   final VoidCallback onDownload;
   const _EmptyState({required this.onDownload});
 
   @override
+  State<_EmptyState> createState() => _EmptyStateState();
+}
+
+class _EmptyStateState extends State<_EmptyState> with SingleTickerProviderStateMixin {
+  // 0 = first message, 1 = second message, 2 = button
+  int _phase = 0;
+  late final AnimationController _fadeCtrl;
+  late final Animation<double> _fadeAnim;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _fadeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+    )..value = 1.0;
+    _fadeAnim = CurvedAnimation(parent: _fadeCtrl, curve: Curves.easeInOut);
+    _scheduleNext();
+  }
+
+  void _scheduleNext() {
+    final Duration hold = _phase == 0
+        ? const Duration(milliseconds: 2500)
+        : const Duration(milliseconds: 2500);
+
+    _timer = Timer(hold, () async {
+      if (!mounted) return;
+      // Fade out
+      await _fadeCtrl.reverse();
+      if (!mounted) return;
+      setState(() => _phase = (_phase + 1).clamp(0, 2));
+      // Fade in
+      await _fadeCtrl.forward();
+      // Keep cycling until phase 2 (button stays)
+      if (_phase < 2) _scheduleNext();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _fadeCtrl.dispose();
+    super.dispose();
+  }
+
+  Widget _bubbleContent(BudsColors c) {
+    if (_phase == 0) {
+      return Text(
+        "You didn't load any model",
+        style: GoogleFonts.poppins(
+          color: c.textPrimary,
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
+        ),
+      );
+    }
+    if (_phase == 1) {
+      return Text(
+        'Visit the models screen to see available models',
+        style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 13),
+        textAlign: TextAlign.center,
+      );
+    }
+    // phase == 2: button
+    return FilledButton(
+      onPressed: widget.onDownload,
+      style: FilledButton.styleFrom(
+        backgroundColor: BudsColors.primary,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      child: Text(
+        'Browse Models',
+        style: GoogleFonts.poppins(
+          color: Colors.white,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+      child: SizedBox(
+        width: 220,
+        child: Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.center,
           children: [
-            SvgPicture.asset(c.logoAsset, width: 130, height: 130, fit: BoxFit.contain, colorFilter: ColorFilter.mode(c.logoColor(context), BlendMode.srcIn)),
-            const SizedBox(height: 20),
-            Text(
-              'No model loaded',
-              style: GoogleFonts.poppins(
-                color: c.textPrimary,
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
+            // Budboy character
+            SvgPicture.asset(
+              'assets/budboy.svg',
+              width: 160,
+              height: 160,
+              fit: BoxFit.contain,
+            ),
+            // Speech bubble — top-right, close to the character
+            Positioned(
+              top: -72,
+              right: -20,
+              child: FadeTransition(
+                opacity: _fadeAnim,
+                child: _SpeechBubble(
+                  isDark: isDark,
+                  c: c,
+                  child: _bubbleContent(c),
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Download a model to start chatting.',
-              textAlign: TextAlign.center,
-              style: GoogleFonts.poppins(color: c.textMuted, fontSize: 13),
-            ),
-            const SizedBox(height: 24),
-            FilledButton(
-              onPressed: onDownload,
-              child: const Text('Browse Models'),
             ),
           ],
         ),
       ),
     );
   }
+}
+
+class _SpeechBubble extends StatelessWidget {
+  final Widget child;
+  final bool isDark;
+  final BudsColors c;
+
+  const _SpeechBubble({required this.child, required this.isDark, required this.c});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      painter: _BubblePainter(
+        color: isDark ? c.surfaceHigh : Colors.white,
+        borderColor: c.border,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 18),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 160),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _BubblePainter extends CustomPainter {
+  final Color color;
+  final Color borderColor;
+
+  _BubblePainter({required this.color, required this.borderColor});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final radius = 12.0;
+    final tailH = 10.0;  // tail height
+    final tailW = 14.0;
+    final tailX = size.width * 0.7; // tail at ~70% from left (lower-left of bubble)
+
+    final borderPaint = Paint()
+      ..color = borderColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    final fillPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    final bubbleRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, 0, size.width, size.height - tailH),
+      Radius.circular(radius),
+    );
+
+    // Tail pointing down-left
+    final path = Path()
+      ..addRRect(bubbleRect)
+      ..moveTo(tailX - tailW / 2, size.height - tailH)
+      ..lineTo(tailX - tailW, size.height)
+      ..lineTo(tailX + tailW / 2, size.height - tailH)
+      ..close();
+
+    canvas.drawPath(path, fillPaint);
+    canvas.drawPath(path, borderPaint);
+  }
+
+  @override
+  bool shouldRepaint(_BubblePainter old) =>
+      old.color != color || old.borderColor != borderColor;
 }
 
 class _InputBar extends StatefulWidget {

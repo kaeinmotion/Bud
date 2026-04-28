@@ -71,6 +71,10 @@ static bool g_generation_active = false;
 static int32_t g_tokens_remaining = 0;
 // Sliding window: number of prompt tokens to protect from KV eviction.
 static int32_t g_n_keep = 0;
+// Prefix reuse: tokens from the previous full turn (prompt + generated response).
+// Lets us skip re-decoding the unchanged system-prompt prefix on each new message.
+static std::vector<llama_token> g_prev_full_tokens;
+static bool g_kv_valid = false; // false if KV state is uncertain after stop/error
 
 extern "C" {
 
@@ -308,22 +312,69 @@ bool llama_generate_stream_init(
     g_prompt_tokens.resize(n);
     g_n_keep = (int32_t)g_prompt_tokens.size();
 
-    // Clear KV cache so the new prompt starts from a clean state
-    llama_memory_clear(llama_get_memory(g_context), true);
-    llama_batch batch = llama_batch_get_one(g_prompt_tokens.data(), (int)g_prompt_tokens.size());
-    if (llama_decode(g_context, batch) != 0) {
-        bud_log("llama_generate_stream_init: prompt decode failed");
-        return false;
+    // Prefix-reuse: skip re-decoding tokens already in the KV cache from the
+    // previous turn. The Dart layer builds prompts by appending each new message
+    // to the full history, so new_prompt[0..K) == prev_full_tokens[0..K) for
+    // large K whenever the conversation continues normally.
+    int32_t reuse_len = 0;
+    if (g_kv_valid && !g_prev_full_tokens.empty()) {
+        int32_t check_len = (int32_t)std::min(g_prev_full_tokens.size(), (size_t)n);
+        while (reuse_len < check_len &&
+               g_prev_full_tokens[reuse_len] == g_prompt_tokens[reuse_len]) {
+            reuse_len++;
+        }
+        if (reuse_len < 32) reuse_len = 0; // not worth the overhead
     }
 
-    // Reinitialize sampler with per-request params
+    if (reuse_len > 0) {
+        // Evict KV entries after the reusable prefix; keep [0..reuse_len).
+        llama_memory_seq_rm(llama_get_memory(g_context), 0, reuse_len, -1);
+        llama_batch batch = llama_batch_get_one(
+            g_prompt_tokens.data() + reuse_len, n - reuse_len);
+        if (llama_decode(g_context, batch) != 0) {
+            // Fallback to full decode on failure
+            bud_log("llama_generate_stream_init: suffix decode failed, retrying full");
+            reuse_len = 0;
+            llama_memory_clear(llama_get_memory(g_context), true);
+            batch = llama_batch_get_one(g_prompt_tokens.data(), n);
+            if (llama_decode(g_context, batch) != 0) {
+                bud_log("llama_generate_stream_init: prompt decode failed");
+                g_kv_valid = false;
+                return false;
+            }
+        } else {
+            bud_log("llama_generate_stream_init: reused %d prefix tokens, decoded %d new",
+                    reuse_len, n - reuse_len);
+        }
+    } else {
+        llama_memory_clear(llama_get_memory(g_context), true);
+        llama_batch batch = llama_batch_get_one(g_prompt_tokens.data(), n);
+        if (llama_decode(g_context, batch) != 0) {
+            bud_log("llama_generate_stream_init: prompt decode failed");
+            g_kv_valid = false;
+            return false;
+        }
+    }
+
+    // Seed the prefix-reuse buffer with the prompt tokens for this turn.
+    g_prev_full_tokens = g_prompt_tokens;
+
+    // Build sampler chain. Correct order: penalties → temp → top_k → min_p → top_p → dist.
+    // Greedy fast path when temperature is effectively zero — O(n_vocab) argmax, no chain needed.
     if (g_sampler) llama_sampler_free(g_sampler);
     auto sparams = llama_sampler_chain_default_params();
     g_sampler = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(g_sampler, llama_sampler_init_temp(temperature));
-    llama_sampler_chain_add(g_sampler, llama_sampler_init_top_p(top_p, 1));
-    llama_sampler_chain_add(g_sampler, llama_sampler_init_top_k(top_k));
-    llama_sampler_chain_add(g_sampler, llama_sampler_init_dist(1234));
+    if (temperature < 0.05f) {
+        // Deterministic argmax: skip all stochastic samplers
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_greedy());
+    } else {
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_penalties(64, repeat_penalty, 0.0f, 0.0f));
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_temp(temperature));
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_top_k(top_k));
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_min_p(0.05f, 1));
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_top_p(top_p, 1));
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    }
 
     g_generation_active = true;
     bud_log("llama_generate_stream_init: ready, prompt=%d tokens, max=%d", n, max_tokens);
@@ -354,6 +405,8 @@ bool llama_generate_stream_next(
             if (n_discard > 0 && g_n_keep + n_discard < pos_max) {
                 llama_memory_seq_rm(mem, 0, g_n_keep, g_n_keep + n_discard);
                 llama_memory_seq_add(mem, 0, g_n_keep + n_discard, -1, -n_discard);
+                // Positions shifted — prefix-reuse token comparison is no longer valid.
+                g_kv_valid = false;
             }
         }
     }
@@ -388,16 +441,30 @@ bool llama_generate_stream_next(
     llama_batch batch = llama_batch_get_one(&token, 1);
     if (llama_decode(g_context, batch) != 0) {
         g_generation_active = false;
+        g_kv_valid = false;
         return false;
     }
+
+    // Extend prefix-reuse buffer with this generated token so the next turn
+    // can compare its full prompt (which includes the current response) against
+    // what's already in the KV cache.
+    g_prev_full_tokens.push_back(token);
+    g_kv_valid = true;
 
     g_tokens_remaining--;
     return true;
 }
 
 // End streaming generation and reset state.
+// g_kv_valid is intentionally NOT cleared here: when generation completed
+// naturally the KV cache is in a known good state and prefix reuse is safe.
+// It is only cleared on decode failure or external stop (shouldStop path).
 void llama_generate_stream_end() {
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_generation_active) {
+        // External stop — KV state is uncertain (may be mid-sequence)
+        g_kv_valid = false;
+    }
     g_generation_active = false;
     g_should_stop = true;
     g_prompt_tokens.clear();
