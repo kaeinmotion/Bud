@@ -1,11 +1,14 @@
 import 'dart:convert';
 
+enum ModelBackend { gguf, coreml, audioClassifier }
+
 class LocalModel {
   final String modelId;
   final String filename;
   final String localPath;
   final int size;
   final DateTime downloadedAt;
+  final ModelBackend backend;
 
   const LocalModel({
     required this.modelId,
@@ -13,7 +16,11 @@ class LocalModel {
     required this.localPath,
     required this.size,
     required this.downloadedAt,
+    this.backend = ModelBackend.gguf,
   });
+
+  bool get isCoreML => backend == ModelBackend.coreml;
+  bool get isAudioClassifier => backend == ModelBackend.audioClassifier;
 
   Map<String, dynamic> toJson() => {
         'modelId': modelId,
@@ -21,6 +28,7 @@ class LocalModel {
         'localPath': localPath,
         'size': size,
         'downloadedAt': downloadedAt.toIso8601String(),
+        'backend': backend.name,
       };
 
   factory LocalModel.fromJson(Map<String, dynamic> json) => LocalModel(
@@ -29,6 +37,8 @@ class LocalModel {
         localPath: json['localPath'] as String,
         size: json['size'] as int,
         downloadedAt: DateTime.parse(json['downloadedAt'] as String),
+        backend: ModelBackend.values.byName(
+            (json['backend'] as String?) ?? 'gguf'),
       );
 
   LocalModel copyWith({String? localPath}) => LocalModel(
@@ -37,6 +47,7 @@ class LocalModel {
         localPath: localPath ?? this.localPath,
         size: size,
         downloadedAt: downloadedAt,
+        backend: backend,
       );
 
   String get sizeLabel {

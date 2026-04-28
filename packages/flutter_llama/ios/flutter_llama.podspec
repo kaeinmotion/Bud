@@ -40,7 +40,7 @@ Supports GPU acceleration via Metal and CPU optimization via Accelerate framewor
   }
   
   # Frameworks for GPU acceleration and optimization
-  s.frameworks = 'Metal', 'MetalKit', 'MetalPerformanceShaders', 'Accelerate'
+  s.frameworks = 'Metal', 'MetalKit', 'MetalPerformanceShaders', 'Accelerate', 'CoreML'
   
   s.dependency 'Flutter'
   s.platform = :ios, '13.0'

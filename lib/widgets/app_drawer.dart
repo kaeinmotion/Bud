@@ -12,7 +12,6 @@ import '../screens/models_screen.dart';
 import '../screens/buds_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/app_info_screen.dart';
-
 enum DrawerItem { chat, chats, buds, models, settings, appInfo }
 
 class AppDrawer extends StatelessWidget {

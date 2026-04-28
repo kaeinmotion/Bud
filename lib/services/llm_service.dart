@@ -1,8 +1,12 @@
 import 'dart:io';
 import 'package:flutter_llama/flutter_llama.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../state/settings_state.dart';
 
 const _iosMaxContext = 8192;
+// Minimum OS + app overhead to reserve (bytes). Metal GPU alloc spikes higher
+// during load, so we use a conservative 2 GB reserve.
+const _iosMemReserve = 2 * 1024 * 1024 * 1024;
 
 class LlmService {
   final _llama = FlutterLlama.instance;
@@ -20,15 +24,65 @@ class LlmService {
       _loadedPath = null;
     }
 
-    final nGpuLayers = switch (settings.computeBackend) {
+    int nGpuLayers = switch (settings.computeBackend) {
       'cpu' => 0,
       'metal' => settings.gpuLayers.toInt(),
-      _ => 0, // auto → CPU-only on iOS; Metal must be explicitly selected
+      _ => 0,
     };
 
-    final contextSize = Platform.isIOS
+    int contextSize = Platform.isIOS
         ? settings.contextSize.clamp(128, _iosMaxContext)
         : settings.contextSize;
+
+    // Auto-select KV cache type under memory pressure (iOS only, only when user
+    // left the default F16). Q8_0 = 2x saving, Q4_0 = 4x saving vs F16.
+    String keyCacheType = settings.keyCacheType;
+    String valueCacheType = settings.valueCacheType;
+
+    // On iOS, scale down context and GPU layers to prevent jetsam kill.
+    // Metal copies all GPU layers to unified memory, so large models can push
+    // total usage past the jetsam threshold.
+    if (Platform.isIOS && nGpuLayers > 0) {
+      try {
+        final caps = await _llama.getDeviceCapabilities();
+        final totalRam = caps.totalRamBytes;
+        if (totalRam > 0) {
+          final modelBytes = File(modelPath).lengthSync();
+          final availableForModel = totalRam - _iosMemReserve;
+
+          if (modelBytes > availableForModel) {
+            // Model alone exceeds safe memory — fall back to CPU to avoid crash.
+            nGpuLayers = 0;
+          } else {
+            final remaining = availableForModel - modelBytes;
+
+            // Auto-quantize KV cache when memory is tight (user-default F16 only).
+            if (keyCacheType == 'F16') {
+              if (remaining < 512 * 1024 * 1024) {
+                keyCacheType = 'Q4_0'; valueCacheType = 'Q4_0';
+              } else if (remaining < 1024 * 1024 * 1024) {
+                keyCacheType = 'Q8_0'; valueCacheType = 'Q8_0';
+              }
+            }
+
+            // Use cached per-token KV bytes from the previous successful load of
+            // this model (precise formula from llama_get_kv_bytes_per_token).
+            // Falls back to 512 KB on first run — conservative but safe.
+            final prefs = await SharedPreferences.getInstance();
+            final kvBytesPerToken = prefs.getInt('kv_bytes_per_token') ?? 512 * 1024;
+            final maxSafeCtx =
+                (remaining / kvBytesPerToken).floor().clamp(128, _iosMaxContext);
+            contextSize = contextSize.clamp(128, maxSafeCtx);
+          }
+        }
+      } catch (_) {
+        // If capability check fails, cap context conservatively.
+        final modelBytes = File(modelPath).lengthSync();
+        if (modelBytes > 1.5 * 1024 * 1024 * 1024) {
+          contextSize = contextSize.clamp(128, 512);
+        }
+      }
+    }
 
     final useGpu = settings.computeBackend == 'metal' && nGpuLayers > 0;
 
@@ -43,8 +97,8 @@ class LlmService {
       verbose: false,
       flashAttention: settings.flashAttention == 'on' ||
           (settings.flashAttention == 'auto' && Platform.isIOS),
-      keyCacheType: _cacheTypeToInt(settings.keyCacheType),
-      valueCacheType: _cacheTypeToInt(settings.valueCacheType),
+      keyCacheType: _cacheTypeToInt(keyCacheType),
+      valueCacheType: _cacheTypeToInt(valueCacheType),
       useMemoryLock: settings.useMemoryLock,
       useMemoryMapping: settings.memoryMapping,
     );
@@ -54,6 +108,15 @@ class LlmService {
       _loaded = true;
       _loadedPath = modelPath;
       _maxTokens = settings.imageMaxTokens.round();
+      // Cache precise KV bytes/token for use in next load's context sizing.
+      try {
+        final kv = await _llama.getKvBytesPerToken(
+            _cacheTypeToInt(keyCacheType), _cacheTypeToInt(valueCacheType));
+        if (kv > 0) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setInt('kv_bytes_per_token', kv);
+        }
+      } catch (_) {}
     }
     return success;
   }
@@ -64,15 +127,15 @@ class LlmService {
     } catch (_) {}
   }
 
-  Stream<String> chat(String prompt) {
+  Stream<String> chat(String prompt, {double? temperature, int? maxTokens}) {
     if (!_loaded) throw StateError('No model loaded');
 
     final params = GenerationParams(
       prompt: prompt,
-      temperature: 0.8,
+      temperature: temperature ?? 0.8,
       topP: 0.95,
       topK: 40,
-      maxTokens: _maxTokens,
+      maxTokens: maxTokens ?? _maxTokens,
       repeatPenalty: 1.1,
     );
 

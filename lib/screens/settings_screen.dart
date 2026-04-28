@@ -951,8 +951,59 @@ class _DangerZoneSection extends StatelessWidget {
               },
             ),
           ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF7B0000)),
+              icon: const HugeIcon(icon: HugeIcons.strokeRoundedDelete02, color: Colors.white, size: 18),
+              label: Text('Reset Everything',
+                  style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w500)),
+              onPressed: () => _confirmResetAll(context),
+            ),
+          ),
         ],
       ),
     );
+  }
+
+  Future<void> _confirmResetAll(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text('Reset Everything?',
+            style: GoogleFonts.poppins(fontWeight: FontWeight.w600)),
+        content: Text(
+          'This will permanently delete all downloaded models, chat history, and settings. The app will restart with factory defaults.\n\nThis cannot be undone.',
+          style: GoogleFonts.poppins(fontSize: 14, height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text('Cancel', style: GoogleFonts.poppins()),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF7B0000)),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text('Delete Everything', style: GoogleFonts.poppins()),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    // Stop any ongoing generation, then wipe all app data from disk.
+    await context.read<ChatState>().stopGeneration().catchError((_) {});
+    await s.resetAll();
+
+    if (context.mounted) {
+      contextCtrl.text = s.contextSize.toString();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('All data deleted. Restart the app to complete reset.'),
+          duration: Duration(seconds: 5),
+        ),
+      );
+    }
   }
 }

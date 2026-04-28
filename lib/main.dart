@@ -11,6 +11,7 @@ import 'services/lifecycle_observer.dart';
 import 'state/models_state.dart';
 import 'state/chat_state.dart';
 import 'state/settings_state.dart';
+import 'state/buds_state.dart';
 import 'screens/chat_screen.dart';
 
 void main() async {
@@ -102,6 +103,7 @@ class _BudsAppState extends State<BudsApp> {
   late final ModelsState _modelsState;
   late final LifecycleObserver _lifecycleObserver;
   final SettingsState _settings = SettingsState();
+  final BudsState _budsState = BudsState();
 
   @override
   void initState() {
@@ -110,6 +112,7 @@ class _BudsAppState extends State<BudsApp> {
     _modelsState = ModelsState(_llmService, _settings)..init();
     _lifecycleObserver = LifecycleObserver(_llmService, _modelsState, _settings);
     _settings.load();
+    _budsState.load();
   }
 
   @override
@@ -124,10 +127,17 @@ class _BudsAppState extends State<BudsApp> {
       providers: [
         ChangeNotifierProvider<SettingsState>.value(value: _settings),
         ChangeNotifierProvider<ModelsState>.value(value: _modelsState),
+        ChangeNotifierProvider<BudsState>.value(value: _budsState),
         ChangeNotifierProvider(
           create: (_) {
             final chatState = ChatState(_llmService);
             _modelsState.setChatState(chatState);
+            _lifecycleObserver.chatState = chatState;
+            // Restore active bud so system prompt is applied from first message.
+            chatState.activeBud = _budsState.activeBud;
+            _budsState.addListener(() {
+              chatState.activeBud = _budsState.activeBud;
+            });
             return chatState;
           },
         ),

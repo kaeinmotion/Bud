@@ -87,5 +87,13 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Take a photo to include in your message</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Bud uses the microphone to transcribe your voice into text for the chat.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choose a photo from your library to include in your message</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Bud uses speech recognition to convert your voice to text so you can chat hands-free.</string>
 </dict>
 </plist>

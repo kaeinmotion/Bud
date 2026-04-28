@@ -56,7 +56,7 @@ class ConversationStore {
       onUpgrade: _upgrade,
       onOpen: (db) async {
         // WAL mode: concurrent reads while writing, faster overall.
-        await db.execute('PRAGMA journal_mode=WAL');
+        await db.rawQuery('PRAGMA journal_mode=WAL');
         // NORMAL sync is safe with WAL and ~2× faster than FULL.
         await db.execute('PRAGMA synchronous=NORMAL');
         // 10 MB page cache in memory.
@@ -237,6 +237,8 @@ class ConversationStore {
     final db = await _database;
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.transaction((txn) async {
+      // INSERT OR IGNORE then UPDATE — avoids INSERT OR REPLACE which would
+      // DELETE the existing row first and CASCADE-wipe all its messages.
       await txn.insert(
         'conversations',
         {
@@ -248,7 +250,19 @@ class ConversationStore {
           'created_at': createdAt.millisecondsSinceEpoch,
           'updated_at': now,
         },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+      await txn.update(
+        'conversations',
+        {
+          'title': title,
+          'preview': preview,
+          'model_id': modelId,
+          'msg_count': startSeq + messages.length,
+          'updated_at': now,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
       );
       if (startSeq == 0) {
         // Full save — delete stale rows (e.g. after regenerate).

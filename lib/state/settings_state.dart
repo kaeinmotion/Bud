@@ -98,6 +98,27 @@ class SettingsState extends ChangeNotifier {
     await _save();
   }
 
+  /// Wipes ALL app data: models, chat history, settings, SharedPreferences.
+  /// The caller is responsible for unloading any active model before calling this.
+  Future<void> resetAll() async {
+    // 1. Delete the entire Bud data directory (models + chat + settings).
+    try {
+      final dir = await BudStorage.budDir;
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {}
+
+    // 2. Clear legacy SharedPreferences keys.
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.clear();
+    } catch (_) {}
+
+    // 3. Re-initialize defaults and re-create directory structure.
+    await _applyOptimalSettings();
+    await _save();
+    notifyListeners();
+  }
+
   Future<void> _migrateFromSharedPreferences() async {
     try {
       final p = await SharedPreferences.getInstance();

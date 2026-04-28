@@ -1,9 +1,12 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../app/constants.dart';
 import '../models/local_model.dart';
 import '../services/bud_storage.dart';
+import '../services/audio_classifier_service.dart';
+import '../services/core_ml_service.dart';
 import '../services/device_service.dart';
 import '../services/llm_service.dart';
 import '../services/model_config_service.dart';
@@ -13,7 +16,18 @@ import 'chat_state.dart';
 import 'settings_state.dart';
 
 class ModelsState extends ChangeNotifier {
+  // Seed model downloaded automatically on first install so new users have
+  // something to chat with immediately. bartowski's 1B is small (~800 MB),
+  // fast on all devices, and a reliable default for every bud persona.
+  static const _seedKey      = 'first_run_seed';
+  static const _seedModelId  = 'bartowski/Llama-3.2-1B-Instruct-GGUF';
+  static const _seedFilename = 'Llama-3.2-1B-Instruct-Q4_K_M.gguf';
+  static const _seedName     = 'Llama-3.2-1B-Instruct';
+  static const _seedSize     = 800000000; // rough estimate; stream gets real size
+
   final LlmService _llmService;
+  final CoreMLService _coreMLService = CoreMLService();
+  final AudioClassifierService _audioClassifierService = AudioClassifierService();
   final SettingsState _settings;
   final ModelDownloader _downloader = ModelDownloader();
   final HfApiService _api = HfApiService();
@@ -50,6 +64,55 @@ class ModelsState extends ChangeNotifier {
   Future<void> init() async {
     _localModels = await _readPersistedModels();
     notifyListeners();
+    _triggerFirstRunDownload(); // fire-and-forget background seed
+  }
+
+  // Downloads the seed model exactly once on first install.
+  // Flag lifecycle: null → 'downloading' → 'done' (or null on failure so next
+  // launch retries). A crash while 'downloading' is detected on next launch
+  // and reset to null so the download restarts cleanly.
+  Future<void> _triggerFirstRunDownload() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final status = prefs.getString(_seedKey);
+
+      if (status == 'done') return;
+      // Crashed mid-download last time — let it retry this launch.
+      if (status == 'downloading') await prefs.remove(_seedKey);
+
+      // Already have a model (downloaded manually, imported, or seed completed).
+      if (_localModels.isNotEmpty) {
+        await prefs.setString(_seedKey, 'done');
+        return;
+      }
+
+      // Don't compete with a user-initiated download.
+      if (_activeDownload != null) return;
+
+      // Storage pre-flight — skip silently if device is full.
+      final compat = await _deviceService.check(_seedSize);
+      if (!compat.hasStorage) return;
+
+      await prefs.setString(_seedKey, 'downloading');
+      final countBefore = _localModels.length;
+
+      await downloadModel(
+        modelId: _seedModelId,
+        filename: _seedFilename,
+        size: _seedSize,
+        downloadUrl: _api.downloadUrl(_seedModelId, _seedFilename),
+        modelName: _seedName,
+      );
+
+      if (_localModels.length > countBefore) {
+        await prefs.setString(_seedKey, 'done');
+      } else {
+        // Download failed — remove flag so next launch retries.
+        await prefs.remove(_seedKey);
+      }
+    } catch (_) {
+      // Any unexpected error (prefs unavailable, etc.) — silently skip.
+    }
   }
 
   Future<void> refresh() async {
@@ -161,56 +224,89 @@ class ModelsState extends ChangeNotifier {
 
   Future<bool> loadModel(LocalModel model) async {
     if (_isLoading) return false;
-    if (!File(model.localPath).existsSync()) {
-      _error = 'Model file missing. Re-download to use it.';
+
+    // .mlpackage bundles (CoreML LLMs and audio classifiers) are directories.
+    final exists = (model.isCoreML || model.isAudioClassifier)
+        ? Directory(model.localPath).existsSync() ||
+            File(model.localPath).existsSync()
+        : File(model.localPath).existsSync();
+    if (!exists) {
+      _error = 'Model file missing. Re-import to use it.';
       notifyListeners();
       return false;
     }
 
-    // Hard RAM block — prevent crash before it happens.
-    final ramCompat = await _deviceService.check(model.size);
-    if (ramCompat.tooLargeForRam) {
-      _error = 'Model too large for device RAM. Use a smaller quantization.';
-      notifyListeners();
-      return false;
-    }
-
-    // Stop any in-progress generation before touching the model bridge.
-    // Unloading while a stream is active crashes the EventChannel.
     await _chatState?.stopGeneration();
 
     _error = null;
     _isLoading = true;
     notifyListeners();
 
-    // Load saved config or compute optimal config from device + model size.
-    // Then auto-retry with progressively reduced settings until load succeeds.
-    final baseConfig = await ModelConfigService.loadOrCompute(model.filename, model.size);
-    final attempts = [baseConfig, ...ModelConfigService.fallbacks(baseConfig)];
-
     bool success = false;
 
-    for (final config in attempts) {
-      _settings.applyModelConfig(config);
-      try {
-        success = await _llmService.loadModel(model.localPath, _settings);
-      } catch (_) {
+    if (model.isAudioClassifier) {
+      final err = await _audioClassifierService.loadModel(model.localPath);
+      if (err == null) {
+        success = true;
+        _loadedPath = model.localPath;
+        _chatState?.setCurrentModelId(model.modelId);
+        _chatState?.setAudioClassifierService(_audioClassifierService);
+      } else {
+        _error = err;
         success = false;
       }
-      if (success) {
-        await ModelConfigService.save(model.filename, config);
-        await _settings.save();
-        break;
+    } else if (model.isCoreML) {
+      final err = await _coreMLService.loadModel(model.localPath);
+      if (err != null && err.contains('tokenizer')) {
+        // Warn but still consider loaded (model can run, generation will explain issue)
+        _error = err;
+        success = true;
+      } else if (err != null) {
+        _error = err;
+        success = false;
+      } else {
+        success = true;
       }
-    }
-
-    if (success) {
-      _loadedPath = model.localPath;
-      _error = null;
-      _chatState?.setCurrentModelId(model.modelId);
-      await _llmService.warmUp();
+      if (success) {
+        _loadedPath = model.localPath;
+        _chatState?.setCurrentModelId(model.modelId);
+        _chatState?.setCoreMLService(_coreMLService);
+      }
     } else {
-      _error = 'Load failed. Try a smaller model or lower GPU layers in Settings.';
+      // Hard RAM block for GGUF
+      final ramCompat = await _deviceService.check(model.size);
+      if (ramCompat.tooLargeForRam) {
+        _error = 'Model too large for device RAM. Use a smaller quantization.';
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
+      final baseConfig =
+          await ModelConfigService.loadOrCompute(model.filename, model.size);
+      final attempts = [baseConfig, ...ModelConfigService.fallbacks(baseConfig)];
+
+      for (final config in attempts) {
+        _settings.applyModelConfig(config);
+        try {
+          success = await _llmService.loadModel(model.localPath, _settings);
+        } catch (_) {
+          success = false;
+        }
+        if (success) {
+          await ModelConfigService.save(model.filename, config);
+          await _settings.save();
+          break;
+        }
+      }
+
+      if (success) {
+        _loadedPath = model.localPath;
+        _chatState?.setCurrentModelId(model.modelId);
+        _chatState?.setCoreMLService(null); // back to llama.cpp
+      } else {
+        _error = 'Load failed. Try a smaller model or lower GPU layers in Settings.';
+      }
     }
 
     _isLoading = false;
@@ -230,12 +326,25 @@ class ModelsState extends ChangeNotifier {
   }
 
   Future<void> deleteModel(LocalModel model) async {
-    final file = File(model.localPath);
-    if (await file.exists()) await file.delete();
-    await ModelConfigService.delete(model.filename);
+    if (model.isCoreML) {
+      final dir = Directory(model.localPath);
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } else {
+      final file = File(model.localPath);
+      if (await file.exists()) await file.delete();
+      await ModelConfigService.delete(model.filename);
+    }
 
     if (_loadedPath == model.localPath) {
-      await _llmService.unloadModel();
+      if (model.isAudioClassifier) {
+        await _audioClassifierService.unloadModel();
+        _chatState?.setAudioClassifierService(null);
+      } else if (model.isCoreML) {
+        await _coreMLService.unloadModel();
+        _chatState?.setCoreMLService(null);
+      } else {
+        await _llmService.unloadModel();
+      }
       _loadedPath = null;
       _chatState?.setCurrentModelId(null);
     }

@@ -2,13 +2,23 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_highlight/flutter_highlight.dart';
+import 'package:flutter_highlight/themes/atom-one-dark.dart';
+import 'package:flutter_highlight/themes/atom-one-light.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:provider/provider.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../app/colors.dart';
+import '../models/attachment.dart';
+import '../services/attachment_service.dart';
 import '../state/chat_state.dart';
 import '../state/models_state.dart';
 import '../state/settings_state.dart';
@@ -26,19 +36,51 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
+  Attachment? _attachment;
+
+  // Tracks whether streaming content has reached 10 words — triggers the
+  // gradient fade exactly once per generation, not on every token.
+  bool _streamingContentRich = false;
+  ChatState? _trackedChatState;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final cs = context.read<ChatState>();
+    if (_trackedChatState != cs) {
+      _trackedChatState?.streamingContent.removeListener(_onStreamingChanged);
+      _trackedChatState = cs;
+      cs.streamingContent.addListener(_onStreamingChanged);
+    }
+  }
 
   @override
   void dispose() {
+    _trackedChatState?.streamingContent.removeListener(_onStreamingChanged);
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _onStreamingChanged() {
+    final content = _trackedChatState?.streamingContent.value ?? '';
+    if (content.isEmpty) {
+      // Streaming ended — reset flag; hasSubstantialContent covers completed msgs.
+      if (_streamingContentRich) setState(() => _streamingContentRich = false);
+      return;
+    }
+    final words = content.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
+    final rich = words >= 10;
+    if (rich != _streamingContentRich) setState(() => _streamingContentRich = rich);
+  }
+
   void _send() {
     final text = _inputController.text.trim();
-    if (text.isEmpty) return;
+    final attachment = _attachment;
+    if (text.isEmpty && attachment == null) return;
     _inputController.clear();
-    context.read<ChatState>().sendMessage(text);
+    setState(() => _attachment = null);
+    context.read<ChatState>().sendMessage(text, attachment: attachment);
     _scrollToBottom();
   }
 
@@ -66,7 +108,8 @@ class _ChatScreenState extends State<ChatScreen> {
             m.content.trim().split(RegExp(r'\s+')).length >= 10));
 
     return GradientScaffold(
-      gradientOpacity: hasSubstantialContent ? 0.0 : 1.0,
+      isChatScreen: true,
+      gradientOpacity: (hasSubstantialContent || _streamingContentRich) ? 0.0 : 1.0,
       appBar: _buildAppBar(context),
       drawer: const AppDrawer(active: DrawerItem.chat),
       body: Builder(
@@ -77,6 +120,8 @@ class _ChatScreenState extends State<ChatScreen> {
               controller: _inputController,
               onSend: _send,
               scrollToBottom: _scrollToBottom,
+              attachment: _attachment,
+              onAttachmentChanged: (a) => setState(() => _attachment = a),
             ),
           ],
         ),
@@ -138,41 +183,39 @@ class _ChatScreenState extends State<ChatScreen> {
               });
             }
 
-            return Column(
+            final topInset = MediaQuery.of(context).padding.top + kToolbarHeight;
+            return Stack(
               children: [
-                if (chat.error != null)
+                // Messages — full height, existing top padding creates space for AppBar
+                if (chat.messages.isNotEmpty)
                   RepaintBoundary(
-                    child: _ErrorBanner(
-                      message: chat.error!,
-                      onDismiss: chat.dismissError,
+                    child: ListView.builder(
+                      controller: _scrollController,
+                      padding: EdgeInsets.fromLTRB(16, topInset + 8, 16, 16),
+                      itemCount: chat.messages.length,
+                      itemBuilder: (_, i) => _Bubble(
+                        message: chat.messages[i],
+                        streamingNotifier: (i == chat.messages.length - 1 &&
+                                chat.isGenerating)
+                            ? context.read<ChatState>().streamingContent
+                            : null,
+                        isLast: i == chat.messages.length - 1,
+                      ),
                     ),
                   ),
-                Expanded(
-                  child: chat.messages.isEmpty
-                      ? const SizedBox.shrink()
-                      : RepaintBoundary(
-                          child: ListView.builder(
-                            controller: _scrollController,
-                            padding: EdgeInsets.fromLTRB(
-                              16,
-                              MediaQuery.of(context).padding.top +
-                                  kToolbarHeight +
-                                  8,
-                              16,
-                              16,
-                            ),
-                            itemCount: chat.messages.length,
-                            itemBuilder: (_, i) => _Bubble(
-                              message: chat.messages[i],
-                              streamingNotifier: (i == chat.messages.length - 1 &&
-                                      chat.isGenerating)
-                                  ? context.read<ChatState>().streamingContent
-                                  : null,
-                              isLast: i == chat.messages.length - 1,
-                            ),
-                          ),
-                        ),
-                ),
+                // Error banner floats just below the AppBar — tap to dismiss
+                if (chat.error != null)
+                  Positioned(
+                    top: topInset + 6,
+                    left: 0,
+                    right: 0,
+                    child: RepaintBoundary(
+                      child: GestureDetector(
+                        onTap: chat.dismissError,
+                        child: _ErrorBanner(message: chat.error!),
+                      ),
+                    ),
+                  ),
               ],
             );
           },
@@ -220,77 +263,32 @@ class _MemoryLabelState extends State<_MemoryLabel> {
 
 class _ErrorBanner extends StatelessWidget {
   final String message;
-  final VoidCallback onDismiss;
-  const _ErrorBanner({required this.message, required this.onDismiss});
-
-  String get _hint {
-    final m = message.toLowerCase();
-    if (m.contains('no model') || m.contains('not loaded')) return 'Go to Models and load one.';
-    if (m.contains('reload') || m.contains('reloading')) return 'Open Models and tap Load.';
-    if (m.contains('no response')) return 'Try reloading the model in Models.';
-    if (m.contains('ram') || m.contains('memory')) return 'Try a smaller model.';
-    if (m.contains('connection') || m.contains('network')) return 'Check your internet connection.';
-    return 'Tap × to dismiss.';
-  }
+  const _ErrorBanner({required this.message});
 
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: BudsColors.error.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: BudsColors.error.withValues(alpha: 0.25)),
+        color: c.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border(
+          left: const BorderSide(color: BudsColors.error, width: 3),
+          top: BorderSide(color: c.border, width: 0.5),
+          right: BorderSide(color: c.border, width: 0.5),
+          bottom: BorderSide(color: c.border, width: 0.5),
+        ),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 1),
-            child: HugeIcon(
-              icon: HugeIcons.strokeRoundedAlert02,
-              color: BudsColors.error,
-              size: 16,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  message,
-                  style: GoogleFonts.poppins(
-                    color: c.textPrimary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  _hint,
-                  style: GoogleFonts.poppins(
-                    color: c.textMuted,
-                    fontSize: 11,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          GestureDetector(
-            onTap: onDismiss,
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: HugeIcon(
-                icon: HugeIcons.strokeRoundedCancel01,
-                color: c.textMuted,
-                size: 15,
-              ),
-            ),
-          ),
-        ],
+      child: Text(
+        message,
+        style: GoogleFonts.poppins(
+          color: c.textPrimary,
+          fontSize: 11,
+          fontWeight: FontWeight.w500,
+        ),
       ),
     );
   }
@@ -337,35 +335,301 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-class _InputBar extends StatelessWidget {
+class _InputBar extends StatefulWidget {
   final TextEditingController controller;
   final VoidCallback onSend;
   final VoidCallback scrollToBottom;
+  final Attachment? attachment;
+  final ValueChanged<Attachment?> onAttachmentChanged;
 
   const _InputBar({
     required this.controller,
     required this.onSend,
     required this.scrollToBottom,
+    required this.attachment,
+    required this.onAttachmentChanged,
   });
+
+  @override
+  State<_InputBar> createState() => _InputBarState();
+}
+
+class _InputBarState extends State<_InputBar> {
+  // Lazy — not touched until first tap so model loading doesn't race with AVAudioSession.
+  SpeechToText? _stt;
+  bool _sttAvailable = false;
+  bool _listening = false;  // dictation-mode listening
+  bool _hasText = false;
+
+  // Voice conversation mode
+  bool _voiceMode = false;
+  bool _voiceListening = false;
+  bool _pendingVoiceResponse = false;
+  FlutterTts? _tts;
+  bool _ttsSpeaking = false;
+  ChatState? _chatState;
+
+  // Audio classifier mode
+  bool _classifying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onTextChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final cs = context.read<ChatState>();
+    if (_chatState != cs) {
+      _chatState?.removeListener(_onChatStateChanged);
+      _chatState = cs;
+      cs.addListener(_onChatStateChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onTextChanged);
+    _chatState?.removeListener(_onChatStateChanged);
+    _stt?.stop();
+    _tts?.stop();
+    super.dispose();
+  }
+
+  void _onTextChanged() {
+    final has = widget.controller.text.trim().isNotEmpty;
+    if (has != _hasText) setState(() => _hasText = has);
+  }
+
+  void _onChatStateChanged() {
+    if (!_voiceMode || !mounted) return;
+    final isGenerating = _chatState?.isGenerating ?? true;
+    if (!isGenerating && _pendingVoiceResponse && !_ttsSpeaking) {
+      _pendingVoiceResponse = false;
+      _speakLastResponse();
+    }
+  }
+
+  Future<void> _ensureStt() async {
+    if (_stt != null) return;
+    _stt = SpeechToText();
+    final ok = await _stt!.initialize(
+      onError: (_) {
+        if (mounted) setState(() => _sttAvailable = false);
+      },
+      onStatus: (status) {
+        // When STT stops without producing a final result (silence timeout),
+        // restart listening so voice mode stays active.
+        if (status == 'notListening' &&
+            _voiceMode &&
+            _voiceListening &&
+            !_pendingVoiceResponse &&
+            mounted) {
+          setState(() => _voiceListening = false);
+          Future.delayed(const Duration(milliseconds: 400), () {
+            if (_voiceMode && mounted) _startVoiceListen();
+          });
+        }
+      },
+    );
+    if (mounted) setState(() => _sttAvailable = ok);
+  }
+
+  Future<FlutterTts> _ensureTts() async {
+    if (_tts != null) return _tts!;
+    _tts = FlutterTts();
+    await _tts!.setLanguage('en-US');
+    await _tts!.setSpeechRate(0.5);
+    _tts!.setCompletionHandler(() {
+      if (!mounted) return;
+      setState(() => _ttsSpeaking = false);
+      if (_voiceMode) _startVoiceListen();
+    });
+    _tts!.setCancelHandler(() {
+      if (mounted) setState(() => _ttsSpeaking = false);
+    });
+    return _tts!;
+  }
+
+  ChatMessage? _lastAssistantMessage() {
+    final msgs = _chatState?.messages ?? [];
+    for (int i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role == MessageRole.assistant && msgs[i].content.isNotEmpty) {
+        return msgs[i];
+      }
+    }
+    return null;
+  }
+
+  Future<void> _speakLastResponse() async {
+    if (!_voiceMode || !mounted) return;
+    final msg = _lastAssistantMessage();
+    if (msg == null) {
+      _startVoiceListen();
+      return;
+    }
+    final tts = await _ensureTts();
+    if (!_voiceMode || !mounted) return;
+    setState(() => _ttsSpeaking = true);
+    await tts.speak(msg.content);
+  }
+
+  Future<void> _startVoiceListen() async {
+    if (!_voiceMode || !mounted) return;
+    await _ensureStt();
+    if (!_sttAvailable || !_voiceMode) return;
+    setState(() => _voiceListening = true);
+    await _stt!.listen(
+      onResult: (r) {
+        if (!_voiceMode || !mounted) return;
+        if (r.finalResult && r.recognizedWords.isNotEmpty) {
+          widget.controller.text = r.recognizedWords;
+          widget.controller.selection =
+              TextSelection.collapsed(offset: widget.controller.text.length);
+          setState(() {
+            _voiceListening = false;
+            _pendingVoiceResponse = true;
+          });
+          widget.onSend();
+        }
+      },
+      listenFor: const Duration(seconds: 60),
+      pauseFor: const Duration(seconds: 3),
+    );
+  }
+
+  Future<void> _toggleVoiceMode() async {
+    if (_voiceMode) {
+      await _stt?.stop();
+      await _tts?.stop();
+      setState(() {
+        _voiceMode = false;
+        _voiceListening = false;
+        _ttsSpeaking = false;
+        _pendingVoiceResponse = false;
+      });
+    } else {
+      setState(() => _voiceMode = true);
+      await _startVoiceListen();
+    }
+  }
+
+  Future<void> _startDictation() async {
+    await _ensureStt();
+    if (!_sttAvailable || _listening) return;
+    final prev = widget.controller.text;
+    setState(() => _listening = true);
+    await _stt!.listen(
+      onResult: (r) {
+        if (r.recognizedWords.isNotEmpty) {
+          widget.controller.text =
+              prev.isEmpty ? r.recognizedWords : '$prev ${r.recognizedWords}';
+          widget.controller.selection =
+              TextSelection.collapsed(offset: widget.controller.text.length);
+        }
+      },
+      listenFor: const Duration(seconds: 30),
+      pauseFor: const Duration(seconds: 3),
+    );
+  }
+
+  Future<void> _stopDictation() async {
+    await _stt?.stop();
+    if (mounted) setState(() => _listening = false);
+  }
+
+  Future<void> _startClassifying() async {
+    final chat = context.read<ChatState>();
+    try {
+      await chat.audioClassifierService!.startRecording();
+      if (mounted) setState(() => _classifying = true);
+    } on Exception catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString()), backgroundColor: BudsColors.error),
+        );
+      }
+    }
+  }
+
+  Future<void> _stopAndClassify() async {
+    if (mounted) setState(() => _classifying = false);
+    final chat = context.read<ChatState>();
+    try {
+      final results = await chat.audioClassifierService!.stopAndClassify(topK: 5);
+      chat.addClassificationResult(results, source: 'Microphone recording');
+    } on Exception catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString()), backgroundColor: BudsColors.error),
+        );
+      }
+    }
+  }
+
+  Future<void> _pickAndClassifyAudioFile() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['mp3', 'wav', 'm4a', 'aac', 'caf', 'aiff', 'mp4'],
+      allowMultiple: false,
+    );
+    final path = result?.files.firstOrNull?.path;
+    if (path == null || !mounted) return;
+    final chat = context.read<ChatState>();
+    try {
+      final results = await chat.audioClassifierService!.classifyFile(path, topK: 5);
+      if (mounted) chat.addClassificationResult(results, source: path);
+    } on Exception catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString()), backgroundColor: BudsColors.error),
+        );
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final remoteAddr = context.select<SettingsState, String?>((s) => s.remoteModelAddress);
     final hasLocal = context.select<ModelsState, bool>((m) => m.loadedPath != null);
     final isGenerating = context.select<ChatState, bool>((c) => c.isGenerating);
+    final isClassifier = context.select<ChatState, bool>((c) => c.isAudioClassifier);
     final canChat = hasLocal || (remoteAddr != null && remoteAddr.isNotEmpty);
     final c = BudsColors.of(context);
+
+    final borderActive = _listening || _voiceListening || _classifying;
+    final hasAttachment = widget.attachment != null;
+    final showVoiceRight =
+        !isClassifier && (_voiceMode || (canChat && !isGenerating && !_hasText && !hasAttachment));
+
+    final hintText = isClassifier
+        ? (_classifying ? 'Recording... tap to stop' : 'Tap mic to record audio')
+        : _voiceListening
+            ? 'Listening...'
+            : _ttsSpeaking
+                ? 'Speaking...'
+                : _voiceMode
+                    ? 'Voice mode'
+                    : _listening
+                        ? 'Listening...'
+                        : 'Message';
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
         16, 8, 16,
         MediaQuery.of(context).viewInsets.bottom + 16,
       ),
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
         decoration: BoxDecoration(
           color: c.surface,
           borderRadius: BorderRadius.circular(26),
-          border: Border.all(color: c.border, width: 0.8),
+          border: Border.all(
+            color: borderActive ? BudsColors.primary : c.border,
+            width: borderActive ? 1.5 : 0.8,
+          ),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.08),
@@ -374,41 +638,312 @@ class _InputBar extends StatelessWidget {
             ),
           ],
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Expanded(
-              child: TextField(
-                controller: controller,
-                enabled: canChat,
-                maxLines: 5,
-                minLines: 1,
-                textInputAction: TextInputAction.newline,
-                style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15),
-                decoration: InputDecoration(
-                  hintText: 'Message',
-                  hintStyle: GoogleFonts.poppins(
-                    color: c.textMuted,
-                    fontSize: 15,
+            if (hasAttachment) ...[
+              _AttachmentChip(
+                attachment: widget.attachment!,
+                onRemove: () => widget.onAttachmentChanged(null),
+              ),
+              Divider(height: 1, thickness: 0.5, color: c.border),
+            ],
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // Audio file picker — shown only in classifier mode
+                if (isClassifier && !_classifying)
+                  GestureDetector(
+                    onTap: _pickAndClassifyAudioFile,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 2, 0),
+                      child: HugeIcon(
+                        icon: HugeIcons.strokeRoundedAttachment01,
+                        color: c.textMuted,
+                        size: 22,
+                      ),
+                    ),
                   ),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  filled: false,
-                  contentPadding: const EdgeInsets.fromLTRB(18, 14, 8, 14),
+                // Attachment (+) button — hidden in classifier mode
+                if (canChat && !_voiceMode && !isClassifier)
+                  GestureDetector(
+                    onTap: _showAttachmentMenu,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 2, 0),
+                      child: HugeIcon(
+                        icon: HugeIcons.strokeRoundedAttachment01,
+                        color: c.textMuted,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: TextField(
+                    controller: widget.controller,
+                    enabled: canChat && !_voiceMode && !isClassifier,
+                    maxLines: 5,
+                    minLines: 1,
+                    textInputAction: TextInputAction.newline,
+                    style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15),
+                    decoration: InputDecoration(
+                      hintText: hintText,
+                      hintStyle: GoogleFonts.poppins(
+                        color: (borderActive || _voiceMode || isClassifier)
+                            ? BudsColors.primary
+                            : c.textMuted,
+                        fontSize: 15,
+                      ),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      contentPadding: EdgeInsets.fromLTRB(
+                        (canChat && !_voiceMode && !isClassifier) ? 6 : 18, 13, 8, 13,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(0, 8, 8, 8),
-              child: _SendButton(
-                enabled: canChat && !isGenerating,
-                isGenerating: isGenerating,
-                onTap: onSend,
-                onStop: () => context.read<ChatState>().stopGeneration(),
-              ),
+                // Mic (dictation only) — hidden during voice/classifier mode
+                if (canChat && !isGenerating && !_voiceMode && !isClassifier)
+                  GestureDetector(
+                    onTapDown: (_) => _startDictation(),
+                    onTapUp: (_) => _stopDictation(),
+                    onTapCancel: _stopDictation,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 150),
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: _listening
+                            ? BudsColors.primary.withValues(alpha: 0.10)
+                            : Colors.transparent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Center(
+                        child: HugeIcon(
+                          icon: HugeIcons.strokeRoundedMic01,
+                          color: _listening ? BudsColors.primary : c.textMuted,
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                  ),
+                // Right button: classify mic OR voice toggle OR send/stop
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 8, 8, 8),
+                  child: isClassifier
+                      ? _ClassifyButton(
+                          classifying: _classifying,
+                          onTap: _classifying ? _stopAndClassify : _startClassifying,
+                        )
+                      : showVoiceRight
+                          ? _VoiceModeButton(
+                              active: _voiceMode,
+                              listening: _voiceListening,
+                              speaking: _ttsSpeaking,
+                              onTap: _toggleVoiceMode,
+                            )
+                          : _SendButton(
+                              enabled: canChat && !isGenerating,
+                              isGenerating: isGenerating,
+                              onTap: widget.onSend,
+                              onStop: () => context.read<ChatState>().stopGeneration(),
+                            ),
+                ),
+              ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  void _showAttachmentMenu() {
+    final c = BudsColors.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.symmetric(vertical: 14),
+                  decoration: BoxDecoration(
+                    color: c.border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Text(
+                  'Add attachment',
+                  style: GoogleFonts.poppins(
+                    color: c.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _AttachmentGridOption(
+                      icon: HugeIcons.strokeRoundedCamera01,
+                      label: 'Camera',
+                      onTap: () async {
+                        Navigator.pop(context);
+                        final a = await AttachmentService.pickImage(fromCamera: true);
+                        if (a != null && mounted) widget.onAttachmentChanged(a);
+                      },
+                    ),
+                    _AttachmentGridOption(
+                      icon: HugeIcons.strokeRoundedImage01,
+                      label: 'Gallery',
+                      onTap: () async {
+                        Navigator.pop(context);
+                        final a = await AttachmentService.pickImage(fromCamera: false);
+                        if (a != null && mounted) widget.onAttachmentChanged(a);
+                      },
+                    ),
+                    _AttachmentGridOption(
+                      icon: HugeIcons.strokeRoundedFile01,
+                      label: 'File',
+                      onTap: () async {
+                        Navigator.pop(context);
+                        final a = await AttachmentService.pickDocument();
+                        if (a != null && mounted) widget.onAttachmentChanged(a);
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// Tap-to-record audio classifier button.
+// Idle = grey + mic icon. Recording = pulsing primary + stop icon.
+class _ClassifyButton extends StatefulWidget {
+  final bool classifying;
+  final VoidCallback onTap;
+
+  const _ClassifyButton({required this.classifying, required this.onTap});
+
+  @override
+  State<_ClassifyButton> createState() => _ClassifyButtonState();
+}
+
+class _ClassifyButtonState extends State<_ClassifyButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse;
+  late final Animation<double> _scale;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulse = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 700),
+    );
+    _scale = Tween<double>(begin: 1.0, end: 1.2).animate(
+      CurvedAnimation(parent: _pulse, curve: Curves.easeInOut),
+    );
+  }
+
+  @override
+  void didUpdateWidget(_ClassifyButton old) {
+    super.didUpdateWidget(old);
+    if (widget.classifying && !old.classifying) {
+      _pulse.repeat(reverse: true);
+    } else if (!widget.classifying && old.classifying) {
+      _pulse.stop();
+      _pulse.reset();
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: widget.onTap,
+      child: ScaleTransition(
+        scale: _scale,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: widget.classifying ? BudsColors.primary : BudsColors.of(context).border,
+            shape: BoxShape.circle,
+          ),
+          child: Center(
+            child: widget.classifying
+                ? const Icon(Icons.stop_rounded, color: Colors.white, size: 20)
+                : const HugeIcon(
+                    icon: HugeIcons.strokeRoundedMic01,
+                    color: Colors.white,
+                    size: 20,
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// Tap-to-toggle voice conversation button.
+// Inactive = grey + waveform. Listening = primary + mic. Speaking = primary + volume.
+class _VoiceModeButton extends StatelessWidget {
+  final bool active;
+  final bool listening;
+  final bool speaking;
+  final VoidCallback onTap;
+
+  const _VoiceModeButton({
+    required this.active,
+    required this.listening,
+    required this.speaking,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = speaking
+        ? HugeIcons.strokeRoundedVolumeHigh
+        : listening
+            ? HugeIcons.strokeRoundedMic01
+            : HugeIcons.strokeRoundedVoice;
+
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: active ? BudsColors.primary : BudsColors.of(context).border,
+          shape: BoxShape.circle,
+        ),
+        child: Center(
+          child: HugeIcon(icon: icon, color: Colors.white, size: 20),
         ),
       ),
     );
@@ -479,6 +1014,10 @@ class _UserBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final hasImage = message.imagePath != null;
+    final hasDoc = message.attachmentName != null;
+    final hasText = message.content.isNotEmpty;
+
     return Align(
       alignment: Alignment.centerRight,
       child: Container(
@@ -500,10 +1039,71 @@ class _UserBubble extends StatelessWidget {
             ),
           ],
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: SelectableText(
-          message.content,
-          style: GoogleFonts.poppins(color: Colors.white, fontSize: 14, height: 1.5),
+        child: ClipRRect(
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(20),
+            topRight: Radius.circular(20),
+            bottomLeft: Radius.circular(20),
+            bottomRight: Radius.circular(4),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (hasImage)
+                Image.file(
+                  File(message.imagePath!),
+                  fit: BoxFit.cover,
+                  width: double.infinity,
+                  height: 180,
+                  errorBuilder: (_, __, ___) => const SizedBox(height: 180),
+                ),
+              if (hasDoc)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    12,
+                    hasImage ? 6 : 10,
+                    12,
+                    hasText ? 2 : 10,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        message.isAudioAttachment
+                            ? Icons.music_note_outlined
+                            : Icons.insert_drive_file_outlined,
+                        color: Colors.white70,
+                        size: 13,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          message.attachmentName!,
+                          style: GoogleFonts.poppins(
+                              color: Colors.white70, fontSize: 11),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (hasText)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    14,
+                    hasImage || hasDoc ? 4 : 10,
+                    14,
+                    10,
+                  ),
+                  child: SelectableText(
+                    message.content,
+                    style: GoogleFonts.poppins(
+                        color: Colors.white, fontSize: 14, height: 1.5),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -527,36 +1127,94 @@ class _AssistantText extends StatelessWidget {
     return _buildContent(context, message.content, isStreaming: message.isStreaming);
   }
 
+  // Pre-process LaTeX math delimiters into tagged markdown constructs so the
+  // element builder can intercept and render them with flutter_math_fork.
+  // Display math ($$...$$, \[...\]) → ```math code block.
+  // Inline math ($...$, \(...\)) → `imath:...` inline code.
+  static String _preprocessMath(String text) {
+    // Display: $$...$$ — must run before single-$ to avoid double-match
+    text = text.replaceAllMapped(
+      RegExp(r'\$\$([\s\S]+?)\$\$'),
+      (m) => '\n```math\n${m[1]!.trim()}\n```\n',
+    );
+    // Display: \[...\]
+    text = text.replaceAllMapped(
+      RegExp(r'\\\[([\s\S]+?)\\\]'),
+      (m) => '\n```math\n${m[1]!.trim()}\n```\n',
+    );
+    // Inline: \(...\)
+    text = text.replaceAllMapped(
+      RegExp(r'\\\((.+?)\\\)', dotAll: false),
+      (m) => '`imath:${m[1]!.trim()}`',
+    );
+    // Inline: $...$ — skips currency ($100, $1.50) and already-replaced $$
+    text = text.replaceAllMapped(
+      RegExp(r'(?<!\$)\$(?!\$)(?!\d)([^\n\$]{1,120}?)\$(?!\$)'),
+      (m) => '`imath:${m[1]!.trim()}`',
+    );
+    return text;
+  }
+
   Widget _buildContent(BuildContext context, String content, {required bool isStreaming}) {
     if (content.isEmpty && !isStreaming) return const SizedBox.shrink();
     final c = BudsColors.of(context);
     final showDots = content.isEmpty && isStreaming;
 
+    final baseText = GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, height: 1.7);
     final sheet = MarkdownStyleSheet(
-      p: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, height: 1.7),
-      strong: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, height: 1.7, fontWeight: FontWeight.w700),
-      em: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, height: 1.7, fontStyle: FontStyle.italic),
+      p: baseText,
+      strong: baseText.copyWith(fontWeight: FontWeight.w700),
+      em: baseText.copyWith(fontStyle: FontStyle.italic),
+      del: baseText.copyWith(
+        color: c.textMuted,
+        decoration: TextDecoration.lineThrough,
+      ),
       h1: GoogleFonts.poppins(color: c.textPrimary, fontSize: 22, fontWeight: FontWeight.w700, height: 1.4),
       h2: GoogleFonts.poppins(color: c.textPrimary, fontSize: 19, fontWeight: FontWeight.w700, height: 1.4),
       h3: GoogleFonts.poppins(color: c.textPrimary, fontSize: 17, fontWeight: FontWeight.w600, height: 1.4),
       h4: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, fontWeight: FontWeight.w600, height: 1.4),
-      code: GoogleFonts.sourceCodePro(color: BudsColors.primary, fontSize: 13, backgroundColor: c.surfaceHigh),
-      codeblockDecoration: BoxDecoration(
-        color: c.surfaceHigh,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: c.border),
+      // Inline code — monospace, subtle surface highlight, primary-tinted text
+      code: GoogleFonts.sourceCodePro(
+        color: BudsColors.primary,
+        fontSize: 13,
+        backgroundColor: c.surfaceHigh,
       ),
-      codeblockPadding: const EdgeInsets.all(12),
-      blockquoteDecoration: BoxDecoration(border: Border(left: BorderSide(color: c.border, width: 3))),
-      blockquotePadding: const EdgeInsets.only(left: 12),
-      blockquote: GoogleFonts.poppins(color: c.textMuted, fontSize: 14, height: 1.6),
-      listBullet: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15),
+      codeblockDecoration: const BoxDecoration(),
+      codeblockPadding: EdgeInsets.zero,
+      // Blockquote — left rule in primary color, muted italic text
+      blockquoteDecoration: BoxDecoration(
+        color: BudsColors.primary.withValues(alpha: 0.06),
+        border: Border(left: BorderSide(color: BudsColors.primary.withValues(alpha: 0.5), width: 3)),
+        borderRadius: const BorderRadius.only(
+          topRight: Radius.circular(4),
+          bottomRight: Radius.circular(4),
+        ),
+      ),
+      blockquotePadding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+      blockquote: GoogleFonts.poppins(
+        color: c.textMuted,
+        fontSize: 14,
+        height: 1.6,
+        fontStyle: FontStyle.italic,
+      ),
+      listBullet: GoogleFonts.poppins(color: c.textMuted, fontSize: 15),
+      listIndent: 20,
+      // Tables
       tableHead: GoogleFonts.poppins(color: c.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
       tableBody: GoogleFonts.poppins(color: c.textPrimary, fontSize: 13),
       tableBorder: TableBorder.all(color: c.border, width: 0.8),
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      a: GoogleFonts.poppins(color: BudsColors.primary, fontSize: 15, decoration: TextDecoration.underline),
-      horizontalRuleDecoration: BoxDecoration(border: Border(bottom: BorderSide(color: c.border, width: 1))),
+      tableHeadAlign: TextAlign.left,
+      // Links
+      a: GoogleFonts.poppins(
+        color: BudsColors.primary,
+        fontSize: 15,
+        decoration: TextDecoration.underline,
+        decorationColor: BudsColors.primary.withValues(alpha: 0.5),
+      ),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: c.border, width: 1)),
+      ),
     );
 
     return Padding(
@@ -568,13 +1226,72 @@ class _AssistantText extends StatelessWidget {
             const Padding(padding: EdgeInsets.only(bottom: 12), child: _StreamingDots())
           else
             MarkdownBody(
-              data: content,
+              data: _preprocessMath(content),
               selectable: !isStreaming,
+              softLineBreak: true,
+              extensionSet: md.ExtensionSet.gitHubFlavored,
+              builders: {'code': _CodeElementBuilder()},
               onTapLink: (_, href, __) async {
                 if (href == null) return;
                 final uri = Uri.tryParse(href);
                 if (uri != null) await launchUrl(uri, mode: LaunchMode.externalApplication);
               },
+              sizedImageBuilder: (config) {
+                final alt = config.alt;
+                final title = config.title;
+                final uri = config.uri;
+                final label = (alt != null && alt.isNotEmpty)
+                    ? alt
+                    : (title != null && title.isNotEmpty ? title : uri.toString());
+                return Container(
+                  margin: const EdgeInsets.symmetric(vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: c.surfaceHigh,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: c.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      HugeIcon(
+                        icon: HugeIcons.strokeRoundedImage01,
+                        color: c.textMuted,
+                        size: 14,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          label,
+                          style: GoogleFonts.poppins(
+                            color: c.textMuted,
+                            fontSize: 12,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+              checkboxBuilder: (checked) => Padding(
+                padding: const EdgeInsets.only(right: 6, bottom: 1),
+                child: Container(
+                  width: 15,
+                  height: 15,
+                  decoration: BoxDecoration(
+                    color: checked ? BudsColors.primary : Colors.transparent,
+                    borderRadius: BorderRadius.circular(3),
+                    border: Border.all(
+                      color: checked ? BudsColors.primary : c.border,
+                      width: 1.5,
+                    ),
+                  ),
+                  child: checked
+                      ? const Icon(Icons.check_rounded, color: Colors.white, size: 10)
+                      : null,
+                ),
+              ),
               styleSheet: sheet,
             ),
           // Action buttons — shown only on completed messages
@@ -595,6 +1312,8 @@ class _AssistantText extends StatelessWidget {
                       }
                     },
                   ),
+                  const SizedBox(width: 8),
+                  _TtsSpeaker(text: content),
                   if (isLast) ...[
                     const SizedBox(width: 8),
                     _MessageAction(
@@ -639,12 +1358,408 @@ class _MessageAction extends StatelessWidget {
   }
 }
 
+class _TtsSpeaker extends StatefulWidget {
+  final String text;
+  const _TtsSpeaker({required this.text});
+
+  @override
+  State<_TtsSpeaker> createState() => _TtsSpeakerState();
+}
+
+class _TtsSpeakerState extends State<_TtsSpeaker> {
+  // Lazy — created only on first tap so model loading doesn't race
+  // with AVAudioSession initialization.
+  FlutterTts? _tts;
+  bool _speaking = false;
+
+  @override
+  void dispose() {
+    _tts?.stop();
+    super.dispose();
+  }
+
+  Future<FlutterTts> _ensureTts() async {
+    if (_tts != null) return _tts!;
+    _tts = FlutterTts();
+    await _tts!.setLanguage('en-US');
+    await _tts!.setSpeechRate(0.5);
+    _tts!.setCompletionHandler(() {
+      if (mounted) setState(() => _speaking = false);
+    });
+    _tts!.setCancelHandler(() {
+      if (mounted) setState(() => _speaking = false);
+    });
+    return _tts!;
+  }
+
+  Future<void> _toggle() async {
+    if (_speaking) {
+      await _tts?.stop();
+      if (mounted) setState(() => _speaking = false);
+    } else {
+      final tts = await _ensureTts();
+      await tts.speak(widget.text);
+      if (mounted) setState(() => _speaking = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    return Tooltip(
+      message: _speaking ? 'Stop' : 'Read aloud',
+      child: GestureDetector(
+        onTap: _toggle,
+        child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: _speaking
+                ? BudsColors.primary.withValues(alpha: 0.1)
+                : c.surfaceHigh,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: _speaking ? BudsColors.primary : c.border,
+            ),
+          ),
+          child: HugeIcon(
+            icon: _speaking
+                ? HugeIcons.strokeRoundedStop
+                : HugeIcons.strokeRoundedVolumeHigh,
+            color: _speaking ? BudsColors.primary : c.textMuted,
+            size: 14,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Code syntax highlighting ───────────────────────────────────────────────
+
+String _normalizeLanguage(String lang) => switch (lang.toLowerCase()) {
+      'py' => 'python',
+      'js' => 'javascript',
+      'ts' => 'typescript',
+      'rs' => 'rust',
+      'rb' => 'ruby',
+      'sh' || 'zsh' => 'bash',
+      'yml' => 'yaml',
+      'cpp' || 'c++' => 'cpp',
+      'golang' => 'go',
+      '' => 'plaintext',
+      final s => s,
+    };
+
+class _CodeElementBuilder extends MarkdownElementBuilder {
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    md.Element element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    final classAttr = element.attributes['class'] ?? '';
+    final text = element.textContent;
+
+    // Inline math — `imath:...` pre-processed from $...$ and \(...\)
+    if (classAttr.isEmpty && text.startsWith('imath:')) {
+      final tex = text.substring(6);
+      final c = BudsColors.of(context);
+      final style = preferredStyle ?? TextStyle(color: c.textPrimary, fontSize: 15);
+      return Math.tex(
+        tex,
+        mathStyle: MathStyle.text,
+        textStyle: style.copyWith(fontSize: style.fontSize ?? 15),
+        onErrorFallback: (_) => Text(
+          tex,
+          style: GoogleFonts.sourceCodePro(
+            color: BudsColors.primary,
+            fontSize: 13,
+            backgroundColor: BudsColors.of(context).surfaceHigh,
+          ),
+        ),
+      );
+    }
+
+    // Fenced code block with no language tag: the markdown block parser always
+    // appends a trailing '\n' to the code content; inline code never has one.
+    if (classAttr.isEmpty && text.endsWith('\n')) {
+      return _CodeBlock(code: text.trimRight(), language: '');
+    }
+
+    // Only intercept fenced code blocks from here
+    if (!classAttr.startsWith('language-')) return null;
+    final lang = classAttr.substring('language-'.length);
+
+    // Display math block — ```math ... ```
+    if (lang == 'math') {
+      return _MathBlock(tex: text.trimRight());
+    }
+
+    return _CodeBlock(code: text.trimRight(), language: lang);
+  }
+}
+
+class _MathBlock extends StatelessWidget {
+  final String tex;
+  const _MathBlock({required this.tex});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
+      decoration: BoxDecoration(
+        color: c.surfaceHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: c.border, width: 0.8),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Math.tex(
+          tex,
+          mathStyle: MathStyle.display,
+          textStyle: TextStyle(color: c.textPrimary, fontSize: 16),
+          onErrorFallback: (_) => Text(
+            tex,
+            style: GoogleFonts.sourceCodePro(color: c.textMuted, fontSize: 13),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CodeBlock extends StatefulWidget {
+  final String code;
+  final String language;
+  const _CodeBlock({required this.code, required this.language});
+
+  @override
+  State<_CodeBlock> createState() => _CodeBlockState();
+}
+
+class _CodeBlockState extends State<_CodeBlock> {
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.code));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final displayLang = widget.language.isEmpty ? 'code' : widget.language;
+    final normalizedLang = _normalizeLanguage(widget.language);
+
+    // Strip the theme's background so our container color shows through.
+    final baseTheme = isDark ? atomOneDarkTheme : atomOneLightTheme;
+    final theme = {
+      ...baseTheme,
+      'root': (baseTheme['root'] ?? const TextStyle()).copyWith(
+        backgroundColor: Colors.transparent,
+        color: c.textPrimary,
+      ),
+    };
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      decoration: BoxDecoration(
+        color: c.surfaceHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: c.border, width: 0.8),
+      ),
+      clipBehavior: Clip.hardEdge,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
+            child: Row(
+              children: [
+                Text(
+                  displayLang,
+                  style: GoogleFonts.sourceCodePro(
+                    color: c.textMuted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+                const Spacer(),
+                GestureDetector(
+                  onTap: _copy,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: _copied
+                          ? BudsColors.success.withValues(alpha: 0.10)
+                          : c.surface,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: _copied
+                            ? BudsColors.success.withValues(alpha: 0.35)
+                            : c.border,
+                      ),
+                    ),
+                    child: Text(
+                      _copied ? 'Copied!' : 'Copy',
+                      style: GoogleFonts.poppins(
+                        color: _copied ? BudsColors.success : c.textMuted,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, thickness: 0.5, color: c.border),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(14),
+            child: HighlightView(
+              widget.code,
+              language: normalizedLang,
+              theme: theme,
+              padding: EdgeInsets.zero,
+              textStyle: GoogleFonts.sourceCodePro(fontSize: 13, height: 1.6),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+
 class _StreamingDots extends StatefulWidget {
   const _StreamingDots();
 
   @override
   State<_StreamingDots> createState() => _StreamingDotsState();
 }
+
+// ── Attachment UI ─────────────────────────────────────────────────────────────
+
+class _AttachmentChip extends StatelessWidget {
+  final Attachment attachment;
+  final VoidCallback onRemove;
+  const _AttachmentChip({required this.attachment, required this.onRemove});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+      child: Row(
+        children: [
+          if (attachment.isImage)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.file(
+                File(attachment.filePath),
+                width: 48,
+                height: 48,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => _docIcon(c),
+              ),
+            )
+          else
+            _docIcon(c),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  attachment.fileName,
+                  style: GoogleFonts.poppins(
+                    color: c.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  attachment.formattedSize,
+                  style: GoogleFonts.poppins(color: c.textMuted, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          GestureDetector(
+            onTap: onRemove,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(Icons.close, color: c.textMuted, size: 18),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _docIcon(BudsColors c) => Container(
+        width: 48,
+        height: 48,
+        decoration: BoxDecoration(
+          color: BudsColors.primary.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: const Icon(Icons.insert_drive_file_outlined,
+            color: BudsColors.primary, size: 24),
+      );
+}
+
+class _AttachmentGridOption extends StatelessWidget {
+  final List<List<dynamic>> icon;
+  final String label;
+  final VoidCallback onTap;
+  const _AttachmentGridOption({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          HugeIcon(icon: icon, color: BudsColors.primary, size: 40),
+          const SizedBox(height: 10),
+          Text(
+            label,
+            style: GoogleFonts.poppins(
+              color: c.textMuted,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
 
 class _StreamingDotsState extends State<_StreamingDots>
     with SingleTickerProviderStateMixin {

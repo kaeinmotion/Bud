@@ -201,6 +201,19 @@ class FlutterLlama {
     }
   }
 
+  /// Returns the KV cache bytes consumed per context token for the loaded model.
+  /// key_type / val_type are the GGML type ints (F16=1, Q8_0=8, Q4_0=2, etc.).
+  /// Returns 512*1024 as a safe fallback if the model is not loaded.
+  Future<int> getKvBytesPerToken(int keyType, int valType) async {
+    try {
+      final v = await _channel.invokeMethod<int>(
+          'getKvBytesPerToken', {'keyType': keyType, 'valType': valType});
+      return v ?? 512 * 1024;
+    } catch (_) {
+      return 512 * 1024;
+    }
+  }
+
   /// Stop ongoing generation
   Future<void> stopGeneration() async {
     try {

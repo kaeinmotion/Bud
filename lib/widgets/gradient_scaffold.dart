@@ -1,6 +1,10 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
 import '../app/colors.dart';
+import '../screens/chat_screen.dart';
+import '../state/chat_state.dart';
 
 class GradientScaffold extends StatefulWidget {
   final Widget body;
@@ -9,6 +13,8 @@ class GradientScaffold extends StatefulWidget {
   final Widget? floatingActionButton;
   final FloatingActionButtonLocation? floatingActionButtonLocation;
   final double gradientOpacity;
+  // When true (ChatScreen only), suppress the "AI is responding" return banner.
+  final bool isChatScreen;
 
   const GradientScaffold({
     super.key,
@@ -18,6 +24,7 @@ class GradientScaffold extends StatefulWidget {
     this.floatingActionButton,
     this.floatingActionButtonLocation,
     this.gradientOpacity = 1.0,
+    this.isChatScreen = false,
   });
 
   @override
@@ -105,6 +112,40 @@ class _GradientScaffoldState extends State<GradientScaffold>
             onNotification: _onScroll,
             child: widget.body,
           ),
+          if (!widget.isChatScreen)
+            Selector<ChatState, bool>(
+              selector: (_, chat) => chat.isGenerating,
+              builder: (ctx, isGenerating, _) => AnimatedSlide(
+                offset: isGenerating ? Offset.zero : const Offset(0, 1.5),
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                child: AnimatedOpacity(
+                  opacity: isGenerating ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        bottom: MediaQuery.of(ctx).padding.bottom + 16,
+                        left: 24,
+                        right: 24,
+                      ),
+                      child: _GeneratingReturnBanner(
+                        onTap: () => Navigator.pushReplacement(
+                          ctx,
+                          PageRouteBuilder(
+                            pageBuilder: (_, __, ___) => const ChatScreen(),
+                            transitionsBuilder: (_, anim, __, child) =>
+                                FadeTransition(opacity: anim, child: child),
+                            transitionDuration: const Duration(milliseconds: 200),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (widget.appBar != null)
             Positioned(
               top: 0,
@@ -133,6 +174,40 @@ class _GradientScaffoldState extends State<GradientScaffold>
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _GeneratingReturnBanner extends StatelessWidget {
+  final VoidCallback onTap;
+  const _GeneratingReturnBanner({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 13),
+        decoration: BoxDecoration(
+          color: BudsColors.primary,
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: [
+            BoxShadow(
+              color: BudsColors.primary.withValues(alpha: 0.35),
+              blurRadius: 16,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Text(
+          'Go back to chat',
+          style: GoogleFonts.poppins(
+            color: Colors.white,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
       ),
     );
   }

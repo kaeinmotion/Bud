@@ -69,6 +69,8 @@ static size_t g_stream_pos = 0;
 static std::vector<llama_token> g_prompt_tokens;
 static bool g_generation_active = false;
 static int32_t g_tokens_remaining = 0;
+// Sliding window: number of prompt tokens to protect from KV eviction.
+static int32_t g_n_keep = 0;
 
 extern "C" {
 
@@ -154,9 +156,13 @@ bool llama_init_model(
     auto sparams = llama_sampler_chain_default_params();
     sparams.no_perf = false;
     g_sampler = llama_sampler_chain_init(sparams);
+    // Repeat/freq/presence penalties — reduces repetitive loops
+    llama_sampler_chain_add(g_sampler, llama_sampler_init_penalties(64, 1.1f, 0.0f, 0.0f));
     llama_sampler_chain_add(g_sampler, llama_sampler_init_temp(0.8f));
-    llama_sampler_chain_add(g_sampler, llama_sampler_init_top_p(0.95f, 1));
     llama_sampler_chain_add(g_sampler, llama_sampler_init_top_k(40));
+    // min-p trims tokens with prob < 0.05 * top-token-prob; better than top-p alone
+    llama_sampler_chain_add(g_sampler, llama_sampler_init_min_p(0.05f, 1));
+    llama_sampler_chain_add(g_sampler, llama_sampler_init_top_p(0.95f, 1));
     llama_sampler_chain_add(g_sampler, llama_sampler_init_dist(1234));
     bud_log("STEP 8: done");
 
@@ -300,6 +306,7 @@ bool llama_generate_stream_init(
         return false;
     }
     g_prompt_tokens.resize(n);
+    g_n_keep = (int32_t)g_prompt_tokens.size();
 
     // Clear KV cache so the new prompt starts from a clean state
     llama_memory_clear(llama_get_memory(g_context), true);
@@ -335,6 +342,22 @@ bool llama_generate_stream_next(
         return false;
     }
 
+    // Sliding window: when the KV cache position reaches 80% of the context
+    // window, evict the oldest 25% of non-prompt tokens to make room.
+    // Prompt tokens at positions [0..g_n_keep) are never evicted.
+    {
+        llama_memory_t mem = llama_get_memory(g_context);
+        llama_pos pos_max = llama_memory_seq_pos_max(mem, 0);
+        int32_t ctx_size = (int32_t)llama_n_ctx(g_context);
+        if (pos_max > (llama_pos)(ctx_size * 0.80f)) {
+            int32_t n_discard = ctx_size / 4;
+            if (n_discard > 0 && g_n_keep + n_discard < pos_max) {
+                llama_memory_seq_rm(mem, 0, g_n_keep, g_n_keep + n_discard);
+                llama_memory_seq_add(mem, 0, g_n_keep + n_discard, -1, -n_discard);
+            }
+        }
+    }
+
     // Sample one token
     llama_token token = llama_sampler_sample(g_sampler, g_context, -1);
     llama_sampler_accept(g_sampler, token);
@@ -349,6 +372,17 @@ bool llama_generate_stream_next(
     int n = llama_token_to_piece(g_vocab, token, output, output_size - 1, 0, true);
     if (n < 0) { g_generation_active = false; return false; }
     if (n < output_size) output[n] = '\0';
+
+    // String-based stop: catch models where stop tokens aren't marked EOG
+    static const char* kStopStrings[] = {
+        "<|im_end|>", "<|endoftext|>", "<|eot_id|>", "</s>", nullptr
+    };
+    for (int i = 0; kStopStrings[i] != nullptr; i++) {
+        if (strstr(output, kStopStrings[i]) != nullptr) {
+            g_generation_active = false;
+            return false;
+        }
+    }
 
     // Decode token into KV cache — prepares context for the next sample
     llama_batch batch = llama_batch_get_one(&token, 1);
@@ -368,6 +402,34 @@ void llama_generate_stream_end() {
     g_should_stop = true;
     g_prompt_tokens.clear();
     bud_log("llama_generate_stream_end: done");
+}
+
+// Bytes per element for each GGML KV cache quantisation type.
+static float _kv_bpe(int32_t t) {
+    switch (t) {
+        case 0: return 4.0f;          // F32
+        case 1: return 2.0f;          // F16
+        case 2: case 3: return 0.5f;  // Q4_0, Q4_1
+        case 6: case 7: return 0.625f;// Q5_0, Q5_1
+        case 8: return 1.0f;          // Q8_0
+        default: return 2.0f;         // unknown: conservative F16
+    }
+}
+
+// Returns the number of bytes the K+V tensors consume per context token.
+// key_type / val_type are the GGML type ints used when loading the model.
+// Call after llama_init_model(); returns a safe fallback if model is not loaded.
+uint64_t llama_get_kv_bytes_per_token(int32_t key_type, int32_t val_type) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_model) return 512 * 1024;
+    int n_layers  = llama_model_n_layer(g_model);
+    int n_kv_head = llama_model_n_head_kv(g_model);
+    int n_head    = llama_model_n_head(g_model);
+    int n_embd    = llama_model_n_embd(g_model);
+    // head_dim = embedding size / number of attention heads
+    int head_dim  = (n_head > 0) ? (n_embd / n_head) : 128;
+    return (uint64_t)((float)(n_layers * n_kv_head * head_dim) *
+                      (_kv_bpe(key_type) + _kv_bpe(val_type)));
 }
 
 // Get model information

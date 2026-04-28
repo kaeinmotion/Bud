@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -5,11 +6,14 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
+import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import '../app/colors.dart';
 import '../app/constants.dart';
 import '../models/hf_model.dart';
 import '../models/local_model.dart';
+import '../services/device_service.dart';
 import '../services/hf_api_service.dart';
 import '../services/remote_llm_service.dart';
 import '../state/models_state.dart';
@@ -25,6 +29,47 @@ enum _ModelFilter { huggingFace, downloaded }
 String _hfAuthor(String hfRepoId) {
   final parts = hfRepoId.split('/');
   return parts.length > 1 ? parts.first : 'HuggingFace';
+}
+
+class _CuratedCardState {
+  final bool isDownloaded;
+  final bool isActive;
+  final bool isDownloading;
+  final double? downloadFraction;
+  final String? downloadPct;
+  final DeviceCompat compat;
+  final String? storageReason;
+  final bool tooLargeForRam;
+
+  const _CuratedCardState({
+    required this.isDownloaded,
+    required this.isActive,
+    required this.isDownloading,
+    required this.downloadFraction,
+    required this.downloadPct,
+    required this.compat,
+    required this.storageReason,
+    required this.tooLargeForRam,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      other is _CuratedCardState &&
+      isDownloaded == other.isDownloaded &&
+      isActive == other.isActive &&
+      isDownloading == other.isDownloading &&
+      downloadFraction == other.downloadFraction &&
+      downloadPct == other.downloadPct &&
+      compat.canDownload == other.compat.canDownload &&
+      compat.isRiskyForRam == other.compat.isRiskyForRam &&
+      compat.tooLargeForRam == other.compat.tooLargeForRam &&
+      compat.hasStorage == other.compat.hasStorage &&
+      storageReason == other.storageReason &&
+      tooLargeForRam == other.tooLargeForRam;
+
+  @override
+  int get hashCode => Object.hash(
+      isDownloaded, isActive, isDownloading, downloadFraction, downloadPct, tooLargeForRam);
 }
 
 class ModelsScreen extends StatefulWidget {
@@ -327,229 +372,222 @@ class _CuratedList extends StatelessWidget {
   }
 }
 
-class _ModelCard extends StatelessWidget {
+class _ModelCard extends StatefulWidget {
   final CuratedModel model;
   const _ModelCard({required this.model});
 
   @override
-  Widget build(BuildContext context) {
-    final c = BudsColors.of(context);
-    final author = _hfAuthor(model.hfRepoId);
-    return Consumer<ModelsState>(
-      builder: (_, state, __) {
-        final isDownloading = state.activeDownloadModelId == model.hfRepoId;
-        final isDownloaded = state.isDownloaded(model.hfRepoId);
-        final isActive = state.isActive(model.hfRepoId);
-        final dl = isDownloading ? state.activeDownload : null;
-        final compat = state.compatFor(model.hfRepoId);
+  State<_ModelCard> createState() => _ModelCardState();
+}
 
-        // Trigger compat check once per card (cached in state).
-        if (!isDownloaded) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            state.checkCompatibility(model.hfRepoId, model.approxSizeBytes);
-          });
-        }
-
-        return GestureDetector(
-          onTap: () => _showDetails(context),
-          child: FloatingCard(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    _HfAvatar(
-                      author: model.hfRepoId.split('/').first,
-                      size: 38,
-                    ),
-                    const SizedBox(width: 12),
-                    // Name + tagline
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  model.name,
-                                  style: GoogleFonts.poppins(
-                                    color: c.textPrimary,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.2,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: c.surfaceHigh,
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(color: c.border),
-                                ),
-                                child: Text(
-                                  model.approxSize,
-                                  style: GoogleFonts.poppins(
-                                    color: c.textMuted,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            author,
-                            style: GoogleFonts.poppins(
-                              color: c.textMuted,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                // Compatibility banners
-                if (!isDownloaded && !compat.hasStorage &&
-                    compat.storageReason != null) ...[
-                  const SizedBox(height: 8),
-                  _CompatBanner(message: compat.storageReason!, color: BudsColors.error),
-                ] else if (!isDownloaded && compat.isRiskyForRam) ...[
-                  const SizedBox(height: 8),
-                  const _CompatBanner(message: 'May exceed device RAM', color: Color(0xFFF39C12)),
-                ],
-                if (isDownloading && dl != null) ...[
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: LinearProgressIndicator(
-                            value: dl.fraction,
-                            backgroundColor: c.border,
-                            color: BudsColors.primary,
-                            minHeight: 4,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${(dl.fraction * 100).toStringAsFixed(0)}%',
-                        style: GoogleFonts.poppins(color: c.textMuted, fontSize: 11),
-                      ),
-                      const SizedBox(width: 6),
-                      GestureDetector(
-                        onTap: state.cancelDownload,
-                        child: const HugeIcon(
-                          icon: HugeIcons.strokeRoundedCancel01,
-                          color: BudsColors.error,
-                          size: 16,
-                        ),
-                      ),
-                    ],
-                  ),
-                ] else ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      if (isActive)
-                        const _Chip(label: 'Active', color: BudsColors.success)
-                      else if (isDownloaded)
-                        _ActionButton(
-                          label: 'Load',
-                          icon: HugeIcons.strokeRoundedCpu,
-                          onTap: () => _load(context, state),
-                        )
-                      else
-                        _ActionButton(
-                          label: 'Download',
-                          icon: HugeIcons.strokeRoundedDownload01,
-                          onTap: (state.activeDownload != null ||
-                                  !compat.canDownload)
-                              ? null
-                              : () => state.downloadBestVariant(
-                                    model.hfRepoId,
-                                    modelName: model.name,
-                                    approxSizeBytes: model.approxSizeBytes,
-                                  ),
-                        ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-        );
-      },
-    );
+class _ModelCardState extends State<_ModelCard> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final state = context.read<ModelsState>();
+      if (!state.isDownloaded(widget.model.hfRepoId)) {
+        state.checkCompatibility(
+            widget.model.hfRepoId, widget.model.approxSizeBytes);
+      }
+    });
   }
 
-  void _showDetails(BuildContext context) {
+  @override
+  Widget build(BuildContext context) {
     final c = BudsColors.of(context);
-    final author = _hfAuthor(model.hfRepoId);
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (_) => Container(
-        decoration: BoxDecoration(
-          color: c.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        ),
-        padding: EdgeInsets.fromLTRB(24, 0, 24, MediaQuery.of(context).padding.bottom + 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 12, bottom: 20),
-                child: Container(
-                  width: 40, height: 4,
-                  decoration: BoxDecoration(color: c.border, borderRadius: BorderRadius.circular(2)),
-                ),
-              ),
-            ),
-            Row(
-              children: [
-                _HfAvatar(author: author, size: 48),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+    final author = _hfAuthor(widget.model.hfRepoId);
+    return RepaintBoundary(
+      child: Selector<ModelsState, _CuratedCardState>(
+        selector: (_, s) {
+          final isDownloading = s.activeDownloadModelId == widget.model.hfRepoId;
+          final dl = isDownloading ? s.activeDownload : null;
+          final compat = s.compatFor(widget.model.hfRepoId);
+          return _CuratedCardState(
+            isDownloaded: s.isDownloaded(widget.model.hfRepoId),
+            isActive: s.isActive(widget.model.hfRepoId),
+            isDownloading: isDownloading,
+            downloadFraction: dl?.fraction,
+            downloadPct: dl != null
+                ? '${(dl.fraction * 100).toStringAsFixed(0)}%'
+                : null,
+            compat: compat,
+            storageReason: compat.storageReason,
+            tooLargeForRam: compat.tooLargeForRam,
+          );
+        },
+        builder: (context, data, __) {
+          return GestureDetector(
+            onTap: () => _showDetails(context),
+            child: FloatingCard(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Text(model.name,
-                          style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 18, fontWeight: FontWeight.w700)),
-                      Text(author,
-                          style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12, fontWeight: FontWeight.w500)),
+                      _HfAvatar(
+                        author: widget.model.hfRepoId.split('/').first,
+                        size: 38,
+                      ),
+                      const SizedBox(width: 12),
+                      // Name + tagline
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    widget.model.name,
+                                    style: GoogleFonts.poppins(
+                                      color: c.textPrimary,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.2,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: c.surfaceHigh,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(color: c.border),
+                                  ),
+                                  child: Text(
+                                    widget.model.approxSize,
+                                    style: GoogleFonts.poppins(
+                                      color: c.textMuted,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              author,
+                              style: GoogleFonts.poppins(
+                                color: c.textMuted,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
-                ),
-              ],
+                  // Compatibility banners
+                  if (data.tooLargeForRam) ...[
+                    const SizedBox(height: 8),
+                    const _CompatBanner(
+                        message: 'Too large for this device',
+                        color: BudsColors.error),
+                  ] else if (!data.isDownloaded && !data.compat.hasStorage &&
+                      data.storageReason != null) ...[
+                    const SizedBox(height: 8),
+                    _CompatBanner(
+                        message: data.storageReason!, color: BudsColors.error),
+                  ] else if (!data.isDownloaded && data.compat.isRiskyForRam) ...[
+                    const SizedBox(height: 8),
+                    const _CompatBanner(
+                        message: 'May exceed device RAM',
+                        color: Color(0xFFF39C12)),
+                  ],
+                  if (data.isDownloading && data.downloadFraction != null) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: data.downloadFraction,
+                              backgroundColor: c.border,
+                              color: BudsColors.primary,
+                              minHeight: 4,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          data.downloadPct!,
+                          style:
+                              GoogleFonts.poppins(color: c.textMuted, fontSize: 11),
+                        ),
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: context.read<ModelsState>().cancelDownload,
+                          child: const HugeIcon(
+                            icon: HugeIcons.strokeRoundedCancel01,
+                            color: BudsColors.error,
+                            size: 16,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        if (data.isActive)
+                          const _Chip(label: 'Active', color: BudsColors.success)
+                        else if (data.isDownloaded)
+                          _ActionButton(
+                            label: 'Load',
+                            icon: HugeIcons.strokeRoundedCpu,
+                            onTap: data.tooLargeForRam ? null : () => _load(context),
+                          )
+                        else
+                          _ActionButton(
+                            label: 'Download',
+                            icon: HugeIcons.strokeRoundedDownload01,
+                            onTap: (context.read<ModelsState>().activeDownload !=
+                                        null ||
+                                    !data.compat.canDownload)
+                                ? null
+                                : () => context
+                                    .read<ModelsState>()
+                                    .downloadBestVariant(
+                                      widget.model.hfRepoId,
+                                      modelName: widget.model.name,
+                                      approxSizeBytes:
+                                          widget.model.approxSizeBytes,
+                                    ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
             ),
-            const SizedBox(height: 20),
-            _DetailRow(icon: HugeIcons.strokeRoundedTag01, label: 'Category', value: model.tagline),
-            _DetailRow(icon: HugeIcons.strokeRoundedHardDrive, label: 'Size', value: model.approxSize),
-            const _DetailRow(icon: HugeIcons.strokeRoundedCode, label: 'Format', value: 'GGUF · Q4_K_M'),
-            _DetailRow(icon: HugeIcons.strokeRoundedLink01, label: 'Repository', value: model.hfRepoId),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
 
-  Future<void> _load(BuildContext context, ModelsState state) async {
-    final local = state.getLocal(model.hfRepoId);
+  void _showDetails(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (_) => _CuratedDetailsSheet(model: widget.model),
+    );
+  }
+
+  Future<void> _load(BuildContext context) async {
+    final state = context.read<ModelsState>();
+    final local = state.getLocal(widget.model.hfRepoId);
     if (local == null) return;
     final settings = context.read<SettingsState>();
     final success = await state.loadModel(local);
@@ -784,10 +822,9 @@ class _DownloadedModelCard extends StatelessWidget {
         ? null
         : _hfAuthor(model.modelId);
 
-    return Consumer<ModelsState>(
-      builder: (_, state, __) {
-        final isActive = state.loadedPath == model.localPath;
-
+    return Selector<ModelsState, bool>(
+      selector: (_, s) => s.loadedPath == model.localPath,
+      builder: (context, isActive, __) {
         return FloatingCard(
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
           child: Column(
@@ -861,17 +898,24 @@ class _DownloadedModelCard extends StatelessWidget {
                 children: [
                   if (isActive)
                     const _Chip(label: 'Active', color: BudsColors.success)
-                  else if (state.isLoading)
+                  else if (context.read<ModelsState>().isLoading)
                     const _Chip(label: 'Loading…', color: BudsColors.primary)
                   else
                     _ActionButton(
                       label: 'Load',
                       icon: HugeIcons.strokeRoundedCpu,
                       onTap: () async {
+                        final ms = context.read<ModelsState>();
                         final nav =
                             context.read<SettingsState>().autoNavigateToChat;
-                        final success = await state.loadModel(model);
-                        if (success && context.mounted && nav) {
+                        final success = await ms.loadModel(model);
+                        if (!context.mounted) return;
+                        if (!success) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text(ms.error ?? 'Failed to load'),
+                            backgroundColor: BudsColors.error,
+                          ));
+                        } else if (nav) {
                           Navigator.pushReplacement(
                             context,
                             MaterialPageRoute(
@@ -881,7 +925,7 @@ class _DownloadedModelCard extends StatelessWidget {
                       },
                     ),
                   const SizedBox(width: 8),
-                  _DeleteButton(onTap: () => _confirmDelete(context, state)),
+                  _DeleteButton(onTap: () => _confirmDelete(context)),
                 ],
               ),
             ],
@@ -891,7 +935,7 @@ class _DownloadedModelCard extends StatelessWidget {
     );
   }
 
-  Future<void> _confirmDelete(BuildContext context, ModelsState state) async {
+  Future<void> _confirmDelete(BuildContext context) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) {
@@ -921,7 +965,9 @@ class _DownloadedModelCard extends StatelessWidget {
         );
       },
     );
-    if (ok == true && context.mounted) await state.deleteModel(model);
+    if (ok == true && context.mounted) {
+      await context.read<ModelsState>().deleteModel(model);
+    }
   }
 }
 
@@ -1040,6 +1086,197 @@ class _HfAvatar extends StatelessWidget {
       );
 }
 
+// ── Curated details sheet ──────────────────────────────────────────────────────
+
+class _CuratedDetailsSheet extends StatefulWidget {
+  final CuratedModel model;
+  const _CuratedDetailsSheet({required this.model});
+
+  @override
+  State<_CuratedDetailsSheet> createState() => _CuratedDetailsSheetState();
+}
+
+class _CuratedDetailsSheetState extends State<_CuratedDetailsSheet> {
+  String? _description;
+  bool _loadingDescription = true;
+  bool _descriptionExpanded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fetchDescription());
+  }
+
+  Future<void> _fetchDescription() async {
+    if (!mounted) return;
+    try {
+      final token = context.read<SettingsState>().hfToken;
+      final desc = await HfApiService()
+          .getModelDescription(widget.model.hfRepoId, hfToken: token);
+      if (mounted) {
+        setState(() {
+          _description = desc;
+          _loadingDescription = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingDescription = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    final author = _hfAuthor(widget.model.hfRepoId);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+            24, 0, 24, MediaQuery.of(context).padding.bottom + 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 20),
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: c.border,
+                    borderRadius: BorderRadius.circular(2)),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              _HfAvatar(author: author, size: 48),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(widget.model.name,
+                        style: GoogleFonts.poppins(
+                            color: c.textPrimary,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700)),
+                    Text(author,
+                        style: GoogleFonts.poppins(
+                            color: c.textMuted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _DetailRow(
+              icon: HugeIcons.strokeRoundedTag01,
+              label: 'Category',
+              value: widget.model.tagline),
+          _DetailRow(
+              icon: HugeIcons.strokeRoundedHardDrive,
+              label: 'Size',
+              value: widget.model.approxSize),
+          const _DetailRow(
+              icon: HugeIcons.strokeRoundedCode,
+              label: 'Format',
+              value: 'GGUF · Q4_K_M'),
+          _DetailRow(
+              icon: HugeIcons.strokeRoundedLink01,
+              label: 'Repository',
+              value: widget.model.hfRepoId),
+          // Description accordion — always shown
+          const SizedBox(height: 16),
+          GestureDetector(
+            onTap: _loadingDescription
+                ? null
+                : () => setState(
+                    () => _descriptionExpanded = !_descriptionExpanded),
+            child: Container(
+              width: double.infinity,
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border(
+                  left: const BorderSide(color: BudsColors.primary, width: 3),
+                  top: BorderSide(color: c.border, width: 0.5),
+                  right: BorderSide(color: c.border, width: 0.5),
+                  bottom: BorderSide(color: c.border, width: 0.5),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'Description',
+                        style: GoogleFonts.poppins(
+                          color: BudsColors.primary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (_loadingDescription)
+                        const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 1.5,
+                              color: BudsColors.primary),
+                        )
+                      else
+                        HugeIcon(
+                          icon: _descriptionExpanded
+                              ? HugeIcons.strokeRoundedArrowUp01
+                              : HugeIcons.strokeRoundedArrowDown01,
+                          color: c.textMuted,
+                          size: 14,
+                        ),
+                    ],
+                  ),
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeInOut,
+                    child: _descriptionExpanded
+                        ? Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(
+                              _description ??
+                                  'No description available for this model.',
+                              style: GoogleFonts.poppins(
+                                color: _description != null
+                                    ? c.textPrimary
+                                    : c.textMuted,
+                                fontSize: 11,
+                                height: 1.6,
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+        ),
+      ),
+    );
+  }
+}
+
 // ── HF details sheet ───────────────────────────────────────────────────────────
 
 class _HfDetailsSheet extends StatefulWidget {
@@ -1053,11 +1290,17 @@ class _HfDetailsSheet extends StatefulWidget {
 class _HfDetailsSheetState extends State<_HfDetailsSheet> {
   String? _sizeLabel;
   bool _loadingSize = true;
+  String? _description;
+  bool _loadingDescription = true;
+  bool _descriptionExpanded = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _fetchSize());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _fetchSize();
+      _fetchDescription();
+    });
   }
 
   Future<void> _fetchSize() async {
@@ -1074,6 +1317,23 @@ class _HfDetailsSheetState extends State<_HfDetailsSheet> {
       }
     } catch (_) {
       if (mounted) setState(() => _loadingSize = false);
+    }
+  }
+
+  Future<void> _fetchDescription() async {
+    if (!mounted) return;
+    try {
+      final token = context.read<SettingsState>().hfToken;
+      final desc = await HfApiService()
+          .getModelDescription(widget.model.id, hfToken: token);
+      if (mounted) {
+        setState(() {
+          _description = desc;
+          _loadingDescription = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingDescription = false);
     }
   }
 
@@ -1099,12 +1359,13 @@ class _HfDetailsSheetState extends State<_HfDetailsSheet> {
         color: c.surface,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      padding: EdgeInsets.fromLTRB(
-          24, 0, 24, MediaQuery.of(context).padding.bottom + 28),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+            24, 0, 24, MediaQuery.of(context).padding.bottom + 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
           Center(
             child: Padding(
               padding: const EdgeInsets.only(top: 12, bottom: 20),
@@ -1239,7 +1500,86 @@ class _HfDetailsSheetState extends State<_HfDetailsSheet> {
                 ],
               ),
             ),
-        ],
+          // Description accordion — always shown
+          ...[
+            const SizedBox(height: 16),
+            GestureDetector(
+              onTap: _loadingDescription
+                  ? null
+                  : () => setState(
+                      () => _descriptionExpanded = !_descriptionExpanded),
+              child: Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border(
+                    left: const BorderSide(color: BudsColors.primary, width: 3),
+                    top: BorderSide(color: c.border, width: 0.5),
+                    right: BorderSide(color: c.border, width: 0.5),
+                    bottom: BorderSide(color: c.border, width: 0.5),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          'Description',
+                          style: GoogleFonts.poppins(
+                            color: BudsColors.primary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (_loadingDescription)
+                          const SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 1.5,
+                                color: BudsColors.primary),
+                          )
+                        else
+                          HugeIcon(
+                            icon: _descriptionExpanded
+                                ? HugeIcons.strokeRoundedArrowUp01
+                                : HugeIcons.strokeRoundedArrowDown01,
+                            color: c.textMuted,
+                            size: 14,
+                          ),
+                      ],
+                    ),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeInOut,
+                      child: _descriptionExpanded
+                          ? Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text(
+                                _description ?? 'No description available for this model.',
+                                style: GoogleFonts.poppins(
+                                  color: _description != null
+                                      ? c.textPrimary
+                                      : c.textMuted,
+                                  fontSize: 11,
+                                  height: 1.6,
+                                ),
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          ],
+        ),
       ),
     );
   }
@@ -1355,7 +1695,7 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
       ),
       (
         label: 'Local File',
-        sublabel: 'Import .gguf',
+        sublabel: 'Import .gguf or .zip',
         iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedFolder01, color: BudsColors.primary, size: 38) as Widget,
         onTap: () { widget.onClose(); _pickLocal(context); },
       ),
@@ -1404,24 +1744,118 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
   }
 
   Future<void> _pickLocal(BuildContext context) async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['gguf'],
-    );
+    final result = await FilePicker.platform.pickFiles(type: FileType.any);
     if (result == null || result.files.isEmpty) return;
     final file = result.files.first;
     if (file.path == null) return;
     if (!context.mounted) return;
 
+    final ext = file.name.split('.').last.toLowerCase();
+
+    if (ext == 'zip') {
+      await _importZippedCoreML(context, file.path!, file.name);
+      return;
+    }
+
+    if (ext != 'gguf') {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Unsupported file. Pick a .gguf or a .zip containing an .mlpackage.')),
+        );
+      }
+      return;
+    }
+
+    // Plain .gguf
     final state = context.read<ModelsState>();
-    final local = LocalModel(
+    state.addLocalModel(LocalModel(
       modelId: 'local/${file.name}',
       filename: file.name,
       localPath: file.path!,
       size: file.size,
       downloadedAt: DateTime.now(),
+    ));
+  }
+
+  Future<void> _importZippedCoreML(BuildContext context, String zipPath, String zipName) async {
+    if (!context.mounted) return;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const AlertDialog(
+        content: Row(
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(width: 16),
+            Text('Extracting model...'),
+          ],
+        ),
+      ),
     );
-    state.addLocalModel(local);
+
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final destDir = Directory('${docs.path}/Bud/CoreML');
+      await destDir.create(recursive: true);
+
+      // Stream-extract to avoid loading 200MB+ zip into RAM
+      await extractFileToDisk(zipPath, destDir.path);
+
+      // Find the extracted .mlpackage directory
+      String? mlpackageName;
+      for (final e in destDir.listSync()) {
+        if (e is Directory && e.path.endsWith('.mlpackage')) {
+          mlpackageName = e.uri.pathSegments
+              .where((s) => s.isNotEmpty)
+              .last;
+          break;
+        }
+      }
+
+      if (!context.mounted) return;
+      Navigator.of(context, rootNavigator: true).pop();
+
+      if (mlpackageName == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No .mlpackage found inside the zip.')),
+        );
+        return;
+      }
+
+      final modelPath = '${destDir.path}/$mlpackageName';
+
+      // If there's a tokenizer.json next to the .mlpackage it's a CoreML LLM;
+      // otherwise treat it as an audio classifier (e.g. anuran classifier).
+      final hasTokenizer = File('${destDir.path}/tokenizer.json').existsSync();
+      final backend = hasTokenizer ? ModelBackend.coreml : ModelBackend.audioClassifier;
+
+      final state = context.read<ModelsState>();
+      state.addLocalModel(LocalModel(
+        modelId: '${backend == ModelBackend.coreml ? 'coreml' : 'classifier'}/$mlpackageName',
+        filename: mlpackageName,
+        localPath: modelPath,
+        size: await _dirSize(Directory(modelPath)),
+        downloadedAt: DateTime.now(),
+        backend: backend,
+      ));
+    } catch (e) {
+      if (context.mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Import failed: $e')),
+        );
+      }
+    }
+  }
+
+  Future<int> _dirSize(Directory dir) async {
+    int size = 0;
+    try {
+      await for (final e in dir.list(recursive: true)) {
+        if (e is File) size += await e.length();
+      }
+    } catch (_) {}
+    return size;
   }
 
   void _showRemote(BuildContext context) {

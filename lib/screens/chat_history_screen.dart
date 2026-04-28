@@ -197,17 +197,24 @@ class _ConversationTile extends StatelessWidget {
 
   String _fmtTime(DateTime dt) {
     final now = DateTime.now();
-    final diff = now.difference(dt).inDays;
-    if (diff == 0) {
-      final h = dt.hour.toString().padLeft(2, '0');
+    final diff = now.difference(dt);
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24 && dt.day == now.day) {
+      final h = dt.hour > 12 ? dt.hour - 12 : dt.hour == 0 ? 12 : dt.hour;
       final m = dt.minute.toString().padLeft(2, '0');
-      return '$h:$m';
+      return '$h:$m ${dt.hour >= 12 ? "PM" : "AM"}';
     }
-    if (diff < 7) {
+    final yesterday = now.subtract(const Duration(days: 1));
+    if (dt.day == yesterday.day && dt.month == yesterday.month) return 'Yesterday';
+    if (diff.inDays < 7) {
       const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
       return days[dt.weekday - 1];
     }
-    return '${dt.day}/${dt.month}';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    if (dt.year == now.year) return '${months[dt.month - 1]} ${dt.day}';
+    return "${months[dt.month - 1]} '${dt.year % 100}";
   }
 
   String _avatarLetter() {
@@ -326,10 +333,28 @@ class _ConversationTile extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                _fmtTime(conversation.createdAt),
-                style: GoogleFonts.poppins(
-                    color: c.textMuted, fontSize: 11),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: isActive
+                      ? BudsColors.primary.withValues(alpha: 0.12)
+                      : c.surfaceHigh,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: isActive
+                        ? BudsColors.primary.withValues(alpha: 0.25)
+                        : c.border,
+                    width: 0.5,
+                  ),
+                ),
+                child: Text(
+                  _fmtTime(conversation.updatedAt),
+                  style: GoogleFonts.poppins(
+                    color: isActive ? BudsColors.primary : c.textMuted,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
               ),
             ],
           ),

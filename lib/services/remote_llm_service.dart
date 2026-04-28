@@ -20,18 +20,22 @@ class RemoteLlmService {
   }
 
   /// Streams tokens from the remote llama.cpp server.
-  Stream<String> chat(String prompt, String address) async* {
+  /// Pass [imageBase64] to use multimodal inference (e.g. LLaVA via llama-server).
+  Stream<String> chat(String prompt, String address, {String? imageBase64}) async* {
+    final body = <String, dynamic>{
+      'prompt': prompt,
+      'stream': true,
+      'n_predict': 512,
+      'temperature': 0.8,
+      'top_p': 0.95,
+      'top_k': 40,
+      'repeat_penalty': 1.1,
+      if (imageBase64 != null)
+        'image_data': [{'data': imageBase64, 'id': 12}],
+    };
     final response = await _dio.post<ResponseBody>(
       'http://$address/completion',
-      data: jsonEncode({
-        'prompt': prompt,
-        'stream': true,
-        'n_predict': 512,
-        'temperature': 0.8,
-        'top_p': 0.95,
-        'top_k': 40,
-        'repeat_penalty': 1.1,
-      }),
+      data: jsonEncode(body),
       options: Options(
         responseType: ResponseType.stream,
         headers: {'Content-Type': 'application/json'},
