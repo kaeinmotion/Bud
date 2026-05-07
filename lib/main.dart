@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'app/colors.dart';
 import 'app/theme.dart';
 import 'app/constants.dart';
+import 'app/supabase_config.dart';
 import 'services/bud_storage.dart';
 import 'services/llm_service.dart';
 import 'services/lifecycle_observer.dart';
@@ -14,9 +17,10 @@ import 'state/settings_state.dart';
 import 'state/buds_state.dart';
 import 'screens/chat_screen.dart';
 
-void main() async {
+// Call runApp immediately — no awaits in main so the UI renders right away.
+// All async startup work happens inside _BudsAppState._asyncInit().
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  await BudStorage.init();
   runApp(const BudsApp());
 }
 
@@ -96,6 +100,28 @@ class _ModelLoadingOverlayState extends State<_ModelLoadingOverlay>
   }
 }
 
+// ── Startup splash — shown while async init runs ─────────────────────────────
+
+class _StartupSplash extends StatelessWidget {
+  const _StartupSplash();
+
+  @override
+  Widget build(BuildContext context) {
+    return const MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        backgroundColor: Color(0xFF0D0D0D),
+        body: Center(
+          child: CircularProgressIndicator(
+            color: BudsColors.primary,
+            strokeWidth: 2,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 
 class _BudsAppState extends State<BudsApp> {
@@ -104,15 +130,35 @@ class _BudsAppState extends State<BudsApp> {
   late final LifecycleObserver _lifecycleObserver;
   final SettingsState _settings = SettingsState();
   final BudsState _budsState = BudsState();
+  ChatState? _chatState;
+  bool _initialized = false;
 
   @override
   void initState() {
     super.initState();
+    _settings.load();
     _llmService = LlmService();
     _modelsState = ModelsState(_llmService, _settings)..init();
     _lifecycleObserver = LifecycleObserver(_llmService, _modelsState, _settings);
-    _settings.load();
-    _budsState.load();
+    _asyncInit();
+  }
+
+  Future<void> _asyncInit() async {
+    // File-system migrations — fast, doesn't need Supabase.
+    await BudStorage.init();
+
+    // Supabase — cap at 8 s; the app works offline without it.
+    try {
+      await Supabase.initialize(url: kSupabaseUrl, anonKey: kSupabaseAnonKey)
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {
+      // Continue; BudsState falls back to the bundled catalog.
+    }
+
+    // Load buds catalog (and installed buds) now that Supabase is ready.
+    unawaited(_budsState.load());
+
+    if (mounted) setState(() => _initialized = true);
   }
 
   @override
@@ -123,6 +169,8 @@ class _BudsAppState extends State<BudsApp> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_initialized) return const _StartupSplash();
+
     return MultiProvider(
       providers: [
         ChangeNotifierProvider<SettingsState>.value(value: _settings),
@@ -130,10 +178,10 @@ class _BudsAppState extends State<BudsApp> {
         ChangeNotifierProvider<BudsState>.value(value: _budsState),
         ChangeNotifierProvider(
           create: (_) {
-            final chatState = ChatState(_llmService);
+            _chatState ??= ChatState(_llmService, settings: _settings);
+            final chatState = _chatState!;
             _modelsState.setChatState(chatState);
             _lifecycleObserver.chatState = chatState;
-            // Restore active bud so system prompt is applied from first message.
             chatState.activeBud = _budsState.activeBud;
             _budsState.addListener(() {
               chatState.activeBud = _budsState.activeBud;

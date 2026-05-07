@@ -9,9 +9,55 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <os/proc.h>
+#include <mach/mach.h>
+#include <mach/task_info.h>
 
 // Include llama.cpp headers
 #include "../../llama.cpp/include/llama.h"
+
+// Memory thresholds for proactive jetsam prevention.
+// 40 MB available: abort — crash is imminent.
+// 80 MB available: emergency KV clear to reclaim ~50% of KV memory.
+static constexpr size_t kMemAbort  = 40ULL * 1024 * 1024;
+static constexpr size_t kMemWarn   = 80ULL * 1024 * 1024;
+
+// Returns the process physical memory footprint in bytes.
+// This is the exact value iOS Jetsam measures — far more accurate than
+// os_proc_available_memory() which lags behind and doesn't account for
+// compressed memory or page reclaim budget.
+static size_t process_memory_footprint() {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO,
+                                 reinterpret_cast<task_info_t>(&info), &count);
+    if (kr != KERN_SUCCESS) return 0;
+    return static_cast<size_t>(info.phys_footprint);
+}
+
+// Estimate the per-process Jetsam memory limit for this device.
+// iOS doesn't expose the limit directly, but it scales predictably with RAM.
+// These thresholds are conservative — actual limits vary by ~10% per iOS version.
+static size_t jetsam_limit_bytes() {
+    const uint64_t total = static_cast<uint64_t>(
+        [[NSProcessInfo processInfo] physicalMemory]);
+    // 4 GB device (iPhone 11/12/13/14):  limit ≈ 1.35 GB
+    // 6 GB device (13 Pro/14 Pro/15):     limit ≈ 2.0 GB
+    // 8 GB device (15 Pro/16/16 Pro):     limit ≈ 3.5 GB
+    if (total <= 4ULL * 1024 * 1024 * 1024)
+        return 1350ULL * 1024 * 1024;
+    if (total <= 6ULL * 1024 * 1024 * 1024)
+        return 2000ULL * 1024 * 1024;
+    return 3500ULL * 1024 * 1024;
+}
+
+// Headroom before the Jetsam limit based on actual footprint.
+// When this drops below kMemAbort, the next llama_decode will likely OOM-kill us.
+static size_t jetsam_headroom() {
+    const size_t limit = jetsam_limit_bytes();
+    const size_t footprint = process_memory_footprint();
+    return footprint < limit ? limit - footprint : 0;
+}
 
 // ── Debug file logger ────────────────────────────────────────────────────────
 // Uses vsnprintf (pure C) — avoids NSString format crashes with %s args.
@@ -75,6 +121,17 @@ static int32_t g_n_keep = 0;
 // Lets us skip re-decoding the unchanged system-prompt prefix on each new message.
 static std::vector<llama_token> g_prev_full_tokens;
 static bool g_kv_valid = false; // false if KV state is uncertain after stop/error
+
+// Rolling tail buffer for cross-token stop-string detection.
+// Stop sequences like <|im_end|> can be split across multiple tokens (e.g. "<|im_" + "end|>").
+// Per-token checks against the single-token buffer miss these. We keep the last 64 chars
+// of generated output and check the stop strings against that instead.
+static std::string g_stop_buf;
+static constexpr size_t kStopBufMax = 64;
+
+// Token/sec tracking — updated each token, readable from Swift via llama_get_tokens_per_sec().
+static double g_last_token_ns = 0;
+static double g_tokens_per_sec = 0;
 
 extern "C" {
 
@@ -147,9 +204,18 @@ bool llama_init_model(
     bud_log("STEP 6: done");
 
     bud_log("STEP 7: llama_init_from_model (context creation — may allocate KV cache)");
-    g_context = llama_init_from_model(g_model, ctx_params);
+    // Adaptive fallback: if context allocation fails (KV cache OOM), halve n_ctx up to
+    // 3 times before giving up. A 2048-token context uses ~4x less KV memory than 8192.
+    for (int attempt = 0; attempt < 3 && !g_context; attempt++) {
+        g_context = llama_init_from_model(g_model, ctx_params);
+        if (!g_context && attempt < 2) {
+            ctx_params.n_ctx = ctx_params.n_ctx / 2;
+            if (ctx_params.n_ctx < 512) break;
+            bud_log("STEP 7: context alloc failed; retrying with n_ctx=%d", ctx_params.n_ctx);
+        }
+    }
     if (!g_context) {
-        bud_log("STEP 7: FAILED — context is null");
+        bud_log("STEP 7: FAILED — context is null after adaptive fallback");
         llama_model_free(g_model);
         g_model = nullptr;
         return false;
@@ -277,6 +343,19 @@ bool llama_generate(
     return true;
 }
 
+// Decode prompt in 256-token chunks so g_should_stop can abort a long prompt
+// mid-decode (e.g., after a memory warning fires during history re-encoding).
+static bool _decode_chunked(llama_context* ctx, llama_token* tokens, int32_t n) {
+    constexpr int32_t kChunk = 256;
+    for (int32_t off = 0; off < n; off += kChunk) {
+        if (g_should_stop) return false;
+        int32_t chunk = std::min(kChunk, n - off);
+        llama_batch b = llama_batch_get_one(tokens + off, chunk);
+        if (llama_decode(ctx, b) != 0) return false;
+    }
+    return true;
+}
+
 // Initialize streaming generation — tokenizes prompt and evaluates it, returns immediately.
 // Each subsequent call to llama_generate_stream_next() generates exactly one token.
 bool llama_generate_stream_init(
@@ -285,7 +364,12 @@ bool llama_generate_stream_init(
     float top_p,
     int32_t top_k,
     int32_t max_tokens,
-    float repeat_penalty
+    float repeat_penalty,
+    bool use_mirostat,
+    float mirostat_tau,
+    float mirostat_eta,
+    bool use_dynatemp,
+    float dynatemp_range
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
 
@@ -299,6 +383,9 @@ bool llama_generate_stream_init(
     g_stream_pos = 0;
     g_generation_active = false;
     g_tokens_remaining = max_tokens;
+    g_stop_buf.clear();
+    g_last_token_ns = 0;
+    g_tokens_per_sec = 0;
 
     // Tokenize prompt
     const int n_ctx = llama_n_ctx(g_context);
@@ -329,15 +416,13 @@ bool llama_generate_stream_init(
     if (reuse_len > 0) {
         // Evict KV entries after the reusable prefix; keep [0..reuse_len).
         llama_memory_seq_rm(llama_get_memory(g_context), 0, reuse_len, -1);
-        llama_batch batch = llama_batch_get_one(
-            g_prompt_tokens.data() + reuse_len, n - reuse_len);
-        if (llama_decode(g_context, batch) != 0) {
-            // Fallback to full decode on failure
+        if (!_decode_chunked(g_context, g_prompt_tokens.data() + reuse_len, n - reuse_len)) {
+            // Fallback to full decode on failure or stop signal
             bud_log("llama_generate_stream_init: suffix decode failed, retrying full");
+            if (g_should_stop) { g_kv_valid = false; return false; }
             reuse_len = 0;
             llama_memory_clear(llama_get_memory(g_context), true);
-            batch = llama_batch_get_one(g_prompt_tokens.data(), n);
-            if (llama_decode(g_context, batch) != 0) {
+            if (!_decode_chunked(g_context, g_prompt_tokens.data(), n)) {
                 bud_log("llama_generate_stream_init: prompt decode failed");
                 g_kv_valid = false;
                 return false;
@@ -348,8 +433,7 @@ bool llama_generate_stream_init(
         }
     } else {
         llama_memory_clear(llama_get_memory(g_context), true);
-        llama_batch batch = llama_batch_get_one(g_prompt_tokens.data(), n);
-        if (llama_decode(g_context, batch) != 0) {
+        if (!_decode_chunked(g_context, g_prompt_tokens.data(), n)) {
             bud_log("llama_generate_stream_init: prompt decode failed");
             g_kv_valid = false;
             return false;
@@ -367,9 +451,21 @@ bool llama_generate_stream_init(
     if (temperature < 0.05f) {
         // Deterministic argmax: skip all stochastic samplers
         llama_sampler_chain_add(g_sampler, llama_sampler_init_greedy());
-    } else {
+    } else if (use_mirostat) {
+        // Mirostat v2: surprise-based sampling — more stable long-form output.
+        // Adapts temperature dynamically to target entropy (tau) with learning rate eta.
         llama_sampler_chain_add(g_sampler, llama_sampler_init_penalties(64, repeat_penalty, 0.0f, 0.0f));
         llama_sampler_chain_add(g_sampler, llama_sampler_init_temp(temperature));
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_mirostat_v2(LLAMA_DEFAULT_SEED, mirostat_tau, mirostat_eta));
+    } else {
+        // Standard pipeline: penalties → temp/dynatemp → top_k → min_p → top_p → dist
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_penalties(64, repeat_penalty, 0.0f, 0.0f));
+        if (use_dynatemp) {
+            // Dynamic temperature: entropy-based ±dynatemp_range around base temp.
+            llama_sampler_chain_add(g_sampler, llama_sampler_init_temp_ext(temperature, dynatemp_range, 1.0f));
+        } else {
+            llama_sampler_chain_add(g_sampler, llama_sampler_init_temp(temperature));
+        }
         llama_sampler_chain_add(g_sampler, llama_sampler_init_top_k(top_k));
         llama_sampler_chain_add(g_sampler, llama_sampler_init_min_p(0.05f, 1));
         llama_sampler_chain_add(g_sampler, llama_sampler_init_top_p(top_p, 1));
@@ -380,6 +476,14 @@ bool llama_generate_stream_init(
     bud_log("llama_generate_stream_init: ready, prompt=%d tokens, max=%d", n, max_tokens);
     return true;
 }
+
+// Static stop strings — initialised once, shared across all calls.
+// Covers ChatML (<|im_end|>), GPT-2/Falcon (<|endoftext|>), Llama-3 EOT (<|eot_id|>),
+// classic BOS/EOS (</s>), Llama-3.1 tool-call end (<|eom_id|>), Gemma (<end_of_turn>).
+static const std::vector<std::string> kStopStrings = {
+    "<|im_end|>", "<|endoftext|>", "<|eot_id|>", "</s>",
+    "<|eom_id|>", "<end_of_turn>",
+};
 
 // Generate exactly one token and write it to output. Returns false when done.
 bool llama_generate_stream_next(
@@ -393,14 +497,44 @@ bool llama_generate_stream_next(
         return false;
     }
 
-    // Sliding window: when the KV cache position reaches 80% of the context
-    // window, evict the oldest 25% of non-prompt tokens to make room.
-    // Prompt tokens at positions [0..g_n_keep) are never evicted.
+    // Proactive jetsam prevention every 8 tokens.
+    // Dual check: os_proc_available_memory() (OS budget) AND jetsam_headroom()
+    // (footprint distance from device kill threshold).
+    // jetsam_headroom() uses task_info(TASK_VM_INFO).phys_footprint — the exact
+    // value iOS Jetsam measures. os_proc_available can be 200+ MB when headroom
+    // is already zero, so checking only one of them misses real crashes.
+    {
+        static int32_t s_mem_ticker = 0;
+        if (++s_mem_ticker >= 8) {
+            s_mem_ticker = 0;
+            size_t avail    = os_proc_available_memory();
+            size_t headroom = jetsam_headroom();
+            size_t guard    = std::min(avail, headroom);
+            if (guard < kMemAbort) {
+                bud_log("memory abort: avail=%zu headroom=%zu — stopping", avail, headroom);
+                g_generation_active = false;
+                g_kv_valid = false;
+                return false;
+            }
+            if (guard < kMemWarn) {
+                bud_log("memory warn: avail=%zu headroom=%zu — clearing KV", avail, headroom);
+                llama_memory_clear(llama_get_memory(g_context), true);
+                g_kv_valid = false;
+                g_generation_active = false;
+                return false;
+            }
+        }
+    }
+
+    // Sliding window: evict when KV fills past 60% of context (was 80%).
+    // Earlier eviction keeps headroom for the next decode call and avoids
+    // a sudden spike that tips over the Jetsam limit.
+    // Prompt tokens [0..g_n_keep) are never evicted.
     {
         llama_memory_t mem = llama_get_memory(g_context);
         llama_pos pos_max = llama_memory_seq_pos_max(mem, 0);
         int32_t ctx_size = (int32_t)llama_n_ctx(g_context);
-        if (pos_max > (llama_pos)(ctx_size * 0.80f)) {
+        if (pos_max > (llama_pos)(ctx_size * 0.60f)) {
             int32_t n_discard = ctx_size / 4;
             if (n_discard > 0 && g_n_keep + n_discard < pos_max) {
                 llama_memory_seq_rm(mem, 0, g_n_keep, g_n_keep + n_discard);
@@ -426,15 +560,38 @@ bool llama_generate_stream_next(
     if (n < 0) { g_generation_active = false; return false; }
     if (n < output_size) output[n] = '\0';
 
-    // String-based stop: catch models where stop tokens aren't marked EOG
-    static const char* kStopStrings[] = {
-        "<|im_end|>", "<|endoftext|>", "<|eot_id|>", "</s>", nullptr
-    };
-    for (int i = 0; kStopStrings[i] != nullptr; i++) {
-        if (strstr(output, kStopStrings[i]) != nullptr) {
-            g_generation_active = false;
-            return false;
+    // Rolling stop-string detection.
+    // Checking only the current token buffer misses stop sequences that straddle token
+    // boundaries (e.g. "<|im_" on one token and "end|>" on the next).
+    // We maintain a tail buffer of the last kStopBufMax characters and check that instead.
+    {
+        g_stop_buf.append(output, n);
+        if (g_stop_buf.size() > kStopBufMax) {
+            g_stop_buf.erase(0, g_stop_buf.size() - kStopBufMax);
         }
+        for (const auto& stop : kStopStrings) {
+            if (g_stop_buf.find(stop) != std::string::npos) {
+                g_generation_active = false;
+                return false;
+            }
+        }
+    }
+
+    // Token/sec: use CLOCK_MONOTONIC (nanosecond resolution, no wall-clock drift).
+    {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        double now_ns = (double)ts.tv_sec * 1e9 + ts.tv_nsec;
+        if (g_last_token_ns > 0) {
+            double dt_ns = now_ns - g_last_token_ns;
+            // Exponential moving average (α=0.2) smooths jitter from thermal throttling
+            // and OS scheduling without hiding sustained slowdowns.
+            double instant = dt_ns > 0 ? 1e9 / dt_ns : 0;
+            g_tokens_per_sec = g_tokens_per_sec > 0
+                ? 0.8 * g_tokens_per_sec + 0.2 * instant
+                : instant;
+        }
+        g_last_token_ns = now_ns;
     }
 
     // Decode token into KV cache — prepares context for the next sample
@@ -549,6 +706,66 @@ void llama_cpp_bridge_free_model() {
 // without waiting for the current llama_decode call to release g_mutex.
 void llama_stop_generation() {
     g_should_stop = true;
+}
+
+// Returns the fraction [0.0, 1.0] of the KV cache currently in use.
+// Safe to call from any thread — uses g_mutex like other reads.
+float llama_get_context_fill_pct() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_context) return 0.0f;
+    llama_memory_t mem = llama_get_memory(g_context);
+    llama_pos pos_max = llama_memory_seq_pos_max(mem, 0);
+    int32_t ctx_size = (int32_t)llama_n_ctx(g_context);
+    return ctx_size > 0 ? (float)pos_max / (float)ctx_size : 0.0f;
+}
+
+// Dynamically adjust thread count on a live context.
+// Called by Swift under thermal pressure to reduce heat generation
+// without stopping inference entirely.
+// Thread-safe: llama_set_n_threads is designed for concurrent calls.
+void llama_set_n_threads_hint(int32_t n) {
+    if (!g_context) return;
+    int32_t clamped = n < 1 ? 1 : n;
+    llama_set_n_threads(g_context, clamped, clamped);
+    bud_log("llama_set_n_threads_hint: %d", clamped);
+}
+
+// Smoothed tokens-per-second for the current (or most recent) generation.
+// Returns 0 before the second token has been produced.
+double llama_get_tokens_per_sec() {
+    return g_tokens_per_sec;
+}
+
+// Returns bytes the process can still allocate before iOS Jetsam terminates it.
+// Returns the minimum of os_proc_available_memory() (OS page budget) and
+// jetsam_headroom() (distance from phys_footprint to the kill threshold) so
+// callers always get the more conservative of the two signals.
+uint64_t llama_get_available_memory() {
+    size_t avail    = os_proc_available_memory();
+    size_t headroom = jetsam_headroom();
+    return (uint64_t)std::min(avail, headroom);
+}
+
+// Returns the process physical memory footprint in bytes (same metric iOS Jetsam uses).
+uint64_t llama_get_memory_footprint() {
+    return (uint64_t)process_memory_footprint();
+}
+
+// Returns the estimated Jetsam kill limit for this device in bytes.
+uint64_t llama_get_jetsam_limit() {
+    return (uint64_t)jetsam_limit_bytes();
+}
+
+// Emergency KV cache clear — frees KV memory (~50% of model RAM usage) without
+// unloading model weights. Call when memory is critically low mid-conversation.
+// Invalidates g_kv_valid so the next turn re-decodes the full prompt.
+// Must be called from the generation thread or with g_mutex held externally.
+void llama_clear_kv_cache() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_context) return;
+    llama_memory_clear(llama_get_memory(g_context), true);
+    g_kv_valid = false;
+    bud_log("llama_clear_kv_cache: KV cache cleared");
 }
 
 } // extern "C"

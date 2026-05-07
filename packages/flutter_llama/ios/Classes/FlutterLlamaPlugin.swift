@@ -21,6 +21,12 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     private var eventSink: FlutterEventSink?
     private var shouldStop = false
     private var memoryWarningObserver: NSObjectProtocol?
+    private var loadedNThreads: Int32 = 4
+
+    // Background task assertion — prevents iOS from suspending the process
+    // mid-generation when the user switches apps. iOS grants ~30 extra seconds;
+    // we end it as soon as generation completes or is stopped.
+    private var bgTaskID: UIBackgroundTaskIdentifier = .invalid
 
     // Stored when generateStream fires before Dart subscribes to EventChannel.
     // Generation starts in onListen once the event sink is available.
@@ -59,7 +65,21 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             object: nil,
             queue: .main
         ) { [weak instance] _ in
-            instance?.shouldStop = true
+            guard let instance else { return }
+            // Stop generation immediately.
+            instance.shouldStop = true
+            llama_stop_generation()
+            // If critically low, clear KV cache to reclaim ~50% of KV memory.
+            // If under 40 MB, unload the model entirely to avoid jetsam termination.
+            let avail = llama_get_available_memory()
+            if avail < 40_000_000 {
+                NSLog("[FlutterLlama] Memory warning: %llu bytes available — unloading model", avail)
+                llama_cpp_bridge_free_model()
+                instance.modelLoaded = false
+            } else {
+                NSLog("[FlutterLlama] Memory warning: %llu bytes available — clearing KV cache", avail)
+                llama_clear_kv_cache()
+            }
         }
 
         NSLog("[FlutterLlama] Plugin registered")
@@ -101,6 +121,20 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             let keyType = Int32((args?["keyType"] as? Int) ?? 1)
             let valType = Int32((args?["valType"] as? Int) ?? 1)
             result(Int(llama_get_kv_bytes_per_token(keyType, valType)))
+        case "getContextFill":
+            result(Double(llama_get_context_fill_pct()))
+        case "getTokensPerSec":
+            result(llama_get_tokens_per_sec())
+        case "getMemoryFootprint":
+            result(Int(llama_get_memory_footprint()))
+        case "getJetsamLimit":
+            result(Int(llama_get_jetsam_limit()))
+        case "getAvailableMemory":
+            result(Int(llama_get_available_memory()))
+        case "setNThreadsHint":
+            let n = Int32((call.arguments as? [String: Any])?["nThreads"] as? Int ?? 4)
+            llama_set_n_threads_hint(n)
+            result(nil)
         case "ocrImage":
             ocrImage(call: call, result: result)
         case "extractPdfText":
@@ -232,6 +266,7 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             }
             
             let nThreads = args["nThreads"] as? Int ?? 4
+            self.loadedNThreads = Int32(nThreads)
             let nGpuLayers = args["nGpuLayers"] as? Int ?? 0
             let contextSize = args["contextSize"] as? Int ?? 2048
             let batchSize = args["batchSize"] as? Int ?? 512
@@ -398,20 +433,41 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         queue.async { [weak self] in
             guard let self = self else { return }
 
-            let prompt        = args["prompt"] as! String
-            let temperature   = Float((args["temperature"]   as? Double) ?? 0.8)
-            let topP          = Float((args["topP"]          as? Double) ?? 0.95)
-            let topK          = Int32((args["topK"]          as? Int)    ?? 40)
-            let maxTokens     = Int32((args["maxTokens"]     as? Int)    ?? 512)
-            let repeatPenalty = Float((args["repeatPenalty"] as? Double) ?? 1.1)
+            let prompt         = args["prompt"] as! String
+            let temperature    = Float((args["temperature"]    as? Double) ?? 0.8)
+            let topP           = Float((args["topP"]           as? Double) ?? 0.95)
+            let topK           = Int32((args["topK"]           as? Int)    ?? 40)
+            let maxTokens      = Int32((args["maxTokens"]      as? Int)    ?? 512)
+            let repeatPenalty  = Float((args["repeatPenalty"]  as? Double) ?? 1.1)
+            let useMirostat    = (args["useMirostat"]    as? Bool)   ?? false
+            let mirostatTau    = Float((args["mirostatTau"]    as? Double) ?? 5.0)
+            let mirostatEta    = Float((args["mirostatEta"]    as? Double) ?? 0.1)
+            let useDynatemp    = (args["useDynatemp"]    as? Bool)   ?? false
+            let dynatempRange  = Float((args["dynatempRange"]  as? Double) ?? 0.5)
 
             self.shouldStop = false
 
+            // Acquire background task — iOS suspending the app mid-generation
+            // (user switches away) would corrupt the KV cache state and crash
+            // on resume. The background task buys ~30 s to finish gracefully.
+            self.bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "llama_stream") {
+                // Expiry handler: iOS is about to suspend — stop cleanly.
+                self.shouldStop = true
+                llama_stop_generation()
+                UIApplication.shared.endBackgroundTask(self.bgTaskID)
+                self.bgTaskID = .invalid
+            }
+
             let initOk = prompt.withCString { cPrompt in
-                llama_generate_stream_init(cPrompt, temperature, topP, topK, maxTokens, repeatPenalty)
+                llama_generate_stream_init(
+                    cPrompt, temperature, topP, topK, maxTokens, repeatPenalty,
+                    useMirostat, mirostatTau, mirostatEta, useDynatemp, dynatempRange
+                )
             }
 
             guard initOk else {
+                UIApplication.shared.endBackgroundTask(self.bgTaskID)
+                self.bgTaskID = .invalid
                 DispatchQueue.main.async { eventSink(FlutterEndOfEventStream) }
                 return
             }
@@ -422,13 +478,26 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             var completedNaturally = false
             var tokenCount = 0
 
+            var throttled = false
             while !self.shouldStop {
                 let hasMore = llama_generate_stream_next(&tokenBuffer, Int32(tokenBuffer.count))
                 tokenCount += 1
-                // Check thermal state every 20 tokens; stop before iOS throttles the process.
-                if tokenCount % 20 == 0 &&
-                   ProcessInfo.processInfo.thermalState == .critical {
-                    self.shouldStop = true
+                // Thermal check every 20 tokens.
+                // .serious: reduce threads 50% to slow heat generation (don't stop).
+                // .critical: stop immediately before iOS kills the process.
+                if tokenCount % 20 == 0 {
+                    switch ProcessInfo.processInfo.thermalState {
+                    case .critical:
+                        self.shouldStop = true
+                    case .serious where !throttled:
+                        llama_set_n_threads_hint(max(1, self.loadedNThreads / 2))
+                        throttled = true
+                    default:
+                        if throttled {
+                            llama_set_n_threads_hint(self.loadedNThreads)
+                            throttled = false
+                        }
+                    }
                 }
                 if hasMore {
                     batch += String(cString: tokenBuffer)
@@ -460,6 +529,12 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 DispatchQueue.main.async { eventSink(FlutterEndOfEventStream) }
             } else {
                 llama_generate_stream_end()
+            }
+
+            // Release background task — generation is done.
+            if self.bgTaskID != .invalid {
+                UIApplication.shared.endBackgroundTask(self.bgTaskID)
+                self.bgTaskID = .invalid
             }
         }
     }
@@ -830,7 +905,12 @@ func llama_generate_stream_init(
     _ topP: Float,
     _ topK: Int32,
     _ maxTokens: Int32,
-    _ repeatPenalty: Float
+    _ repeatPenalty: Float,
+    _ useMirostat: Bool,
+    _ mirostatTau: Float,
+    _ mirostatEta: Float,
+    _ useDynatemp: Bool,
+    _ dynatempRange: Float
 ) -> Bool
 
 @_silgen_name("llama_generate_stream_next")
@@ -855,5 +935,26 @@ func llama_cpp_bridge_free_model()
 @_silgen_name("llama_stop_generation")
 func llama_stop_generation()
 
+@_silgen_name("llama_get_context_fill_pct")
+func llama_get_context_fill_pct() -> Float
+
+@_silgen_name("llama_set_n_threads_hint")
+func llama_set_n_threads_hint(_ n: Int32)
+
 @_silgen_name("llama_get_kv_bytes_per_token")
 func llama_get_kv_bytes_per_token(_ keyType: Int32, _ valType: Int32) -> UInt64
+
+@_silgen_name("llama_get_available_memory")
+func llama_get_available_memory() -> UInt64
+
+@_silgen_name("llama_get_memory_footprint")
+func llama_get_memory_footprint() -> UInt64
+
+@_silgen_name("llama_get_jetsam_limit")
+func llama_get_jetsam_limit() -> UInt64
+
+@_silgen_name("llama_clear_kv_cache")
+func llama_clear_kv_cache()
+
+@_silgen_name("llama_get_tokens_per_sec")
+func llama_get_tokens_per_sec() -> Double

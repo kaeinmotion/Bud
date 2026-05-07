@@ -26,6 +26,43 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<false/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>huggingface.co</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<false/>
+				<key>NSExceptionMinimumTLSVersion</key>
+				<string>TLSv1.2</string>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>The Bud needs full calendar access to read and create events on your behalf.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>The Bud needs calendar access to read and create events on your behalf.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Take a photo to include in your message</string>
+	<key>NSContactsUsageDescription</key>
+	<string>The Bud needs contacts access to look up people when you ask about them.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Bud uses the microphone to transcribe your voice into text for the chat.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choose a photo from your library to include in your message</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>The Bud needs full reminders access to create and read reminders for you.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>The Bud needs reminders access to create and read reminders for you.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Bud uses speech recognition to convert your voice to text so you can chat hands-free.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -49,6 +86,8 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>UIFileSharingEnabled</key>
+	<false/>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>
@@ -66,34 +105,5 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<key>UIFileSharingEnabled</key>
-	<false/>
-	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<false/>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsArbitraryLoads</key>
-		<false/>
-		<key>NSExceptionDomains</key>
-		<dict>
-			<key>huggingface.co</key>
-			<dict>
-				<key>NSExceptionMinimumTLSVersion</key>
-				<string>TLSv1.2</string>
-				<key>NSExceptionAllowsInsecureHTTPLoads</key>
-				<false/>
-				<key>NSIncludesSubdomains</key>
-				<true/>
-			</dict>
-		</dict>
-	</dict>
-	<key>NSCameraUsageDescription</key>
-	<string>Take a photo to include in your message</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Bud uses the microphone to transcribe your voice into text for the chat.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Choose a photo from your library to include in your message</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Bud uses speech recognition to convert your voice to text so you can chat hands-free.</string>
 </dict>
 </plist>

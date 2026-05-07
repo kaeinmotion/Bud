@@ -13,9 +13,11 @@ class LlmService {
   bool _loaded = false;
   String? _loadedPath;
   int _maxTokens = 512;
+  int _contextSize = 2048;
 
   bool get isLoaded => _loaded;
   String? get loadedPath => _loadedPath;
+  int get contextSize => _contextSize;
 
   Future<bool> loadModel(String modelPath, SettingsState settings) async {
     if (_loaded) {
@@ -95,8 +97,9 @@ class LlmService {
       physicalBatchSize: settings.physicalBatchSize.toInt().clamp(1, contextSize),
       useGpu: useGpu,
       verbose: false,
-      flashAttention: settings.flashAttention == 'on' ||
-          (settings.flashAttention == 'auto' && Platform.isIOS),
+      flashAttention: useGpu &&
+          (settings.flashAttention == 'on' ||
+              (settings.flashAttention == 'auto' && Platform.isIOS)),
       keyCacheType: _cacheTypeToInt(keyCacheType),
       valueCacheType: _cacheTypeToInt(valueCacheType),
       useMemoryLock: settings.useMemoryLock,
@@ -108,6 +111,12 @@ class LlmService {
       _loaded = true;
       _loadedPath = modelPath;
       _maxTokens = settings.imageMaxTokens.round();
+      // Read the actual allocated context size from the bridge.
+      try {
+        final info = await _llama.getModelInfo();
+        final cs = info?['contextSize'] as int?;
+        if (cs != null && cs > 0) _contextSize = cs;
+      } catch (_) {}
       // Cache precise KV bytes/token for use in next load's context sizing.
       try {
         final kv = await _llama.getKvBytesPerToken(
@@ -127,16 +136,33 @@ class LlmService {
     } catch (_) {}
   }
 
-  Stream<String> chat(String prompt, {double? temperature, int? maxTokens}) {
+  /// Smoothed tokens/sec for the active or most-recent generation.
+  Future<double> getTokensPerSec() async {
+    try {
+      return await _llama.getTokensPerSec();
+    } catch (_) {
+      return 0.0;
+    }
+  }
+
+  Stream<String> chat(
+    String prompt, {
+    double? temperature,
+    int? maxTokens,
+    double topP = 0.95,
+    int topK = 40,
+    double repeatPenalty = 1.1,
+    double minP = 0.05, // accepted but not forwarded until bridge supports it
+  }) {
     if (!_loaded) throw StateError('No model loaded');
 
     final params = GenerationParams(
       prompt: prompt,
       temperature: temperature ?? 0.8,
-      topP: 0.95,
-      topK: 40,
+      topP: topP,
+      topK: topK,
       maxTokens: maxTokens ?? _maxTokens,
-      repeatPenalty: 1.1,
+      repeatPenalty: repeatPenalty,
     );
 
     return _llama.generateStream(params);

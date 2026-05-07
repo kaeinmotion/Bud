@@ -296,7 +296,7 @@ class _ConversationTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
           decoration: BoxDecoration(
             color: isActive
-                ? BudsColors.primary.withValues(alpha: 0.06)
+                ? c.surfaceHigh
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(14),
           ),
@@ -337,12 +337,12 @@ class _ConversationTile extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                 decoration: BoxDecoration(
                   color: isActive
-                      ? BudsColors.primary.withValues(alpha: 0.12)
+                      ? c.surfaceHigh
                       : c.surfaceHigh,
                   borderRadius: BorderRadius.circular(6),
                   border: Border.all(
                     color: isActive
-                        ? BudsColors.primary.withValues(alpha: 0.25)
+                        ? BudsColors.primaryMuted
                         : c.border,
                     width: 0.5,
                   ),

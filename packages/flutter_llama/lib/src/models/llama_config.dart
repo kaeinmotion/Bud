@@ -23,8 +23,8 @@ class LlamaConfig {
     this.useGpu = true,
     this.verbose = false,
     this.flashAttention = false,
-    this.keyCacheType = 1,
-    this.valueCacheType = 1,
+    this.keyCacheType = 8,   // GGML_TYPE_Q8_0 — 50% less KV memory than F16
+    this.valueCacheType = 8, // GGML_TYPE_Q8_0
     this.useMemoryLock = false,
     this.useMemoryMapping = true,
   });

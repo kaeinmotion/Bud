@@ -5,6 +5,19 @@ cmake_minimum_required(VERSION 3.10.2)
 
 project(flutter_llama)
 
+# Release: optimize for speed, enable LTO, strip dead code and symbols
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden -fvisibility-inlines-hidden")
+set(CMAKE_C_FLAGS_RELEASE   "-O3 -DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden")
+set(CMAKE_EXE_LINKER_FLAGS_RELEASE    "-Wl,--gc-sections -Wl,--strip-all")
+set(CMAKE_SHARED_LINKER_FLAGS_RELEASE "-Wl,--gc-sections -Wl,--strip-all")
+
+# LTO (link-time optimisation) when the toolchain supports it
+include(CheckIPOSupported)
+check_ipo_supported(RESULT lto_supported OUTPUT lto_error)
+if(lto_supported)
+    cmake_policy(SET CMP0069 NEW)
+endif()
+
 # Set C++ standard
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -88,6 +101,14 @@ endif()
 if(opencl-lib)
     target_link_libraries(flutter_llama_bridge ${opencl-lib})
     message(STATUS "  Linked: OpenCL library")
+endif()
+
+# Enable LTO on the bridge target for release builds
+if(lto_supported AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    set_property(TARGET flutter_llama_bridge PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+    message(STATUS "  LTO: enabled")
+else()
+    message(STATUS "  LTO: disabled (${lto_error})")
 endif()
 
 message(STATUS "Flutter Llama Bridge configuration:")

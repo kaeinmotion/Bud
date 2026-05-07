@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
-import '../app/bud_catalog.dart';
 import '../app/colors.dart';
 import '../models/bud_persona.dart';
 import '../state/buds_state.dart';
@@ -11,11 +10,35 @@ import '../state/chat_state.dart';
 import '../widgets/app_drawer.dart';
 import '../widgets/floating_card.dart';
 import '../widgets/gradient_scaffold.dart';
+import '../services/bud_repository.dart';
+import 'create_bud_screen.dart';
 
-class BudsScreen extends StatelessWidget {
+class BudsScreen extends StatefulWidget {
   const BudsScreen({super.key});
 
-  static const _categories = ['Productivity', 'Technical', 'Education', 'Lifestyle'];
+  @override
+  State<BudsScreen> createState() => _BudsScreenState();
+}
+
+class _BudsScreenState extends State<BudsScreen> {
+  String? _deviceId;
+
+  static const _categories = [
+    'Personal',
+    'Productivity',
+    'Technical',
+    'Education',
+    'Lifestyle',
+    'Healthcare',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    BudRepository.getOrCreateDeviceId().then((id) {
+      if (mounted) setState(() => _deviceId = id);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -24,32 +47,241 @@ class BudsScreen extends StatelessWidget {
       appBar: AppBar(
         leading: Builder(
           builder: (ctx) => IconButton(
-            icon: HugeIcon(icon: HugeIcons.strokeRoundedMenu01, color: c.textPrimary, size: 24),
+            icon: HugeIcon(
+                icon: HugeIcons.strokeRoundedMenu01,
+                color: c.textPrimary,
+                size: 24),
             onPressed: () => Scaffold.of(ctx).openDrawer(),
           ),
         ),
-        title: Text('Buds', style: GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.w600)),
-      ),
-      drawer: const AppDrawer(active: DrawerItem.buds),
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: SizedBox(
-              height: MediaQuery.of(context).padding.top + kToolbarHeight + 8,
-            ),
+        title: Text('Buds',
+            style: GoogleFonts.poppins(
+                fontSize: 17, fontWeight: FontWeight.w600)),
+        actions: [
+          IconButton(
+            icon: HugeIcon(
+                icon: HugeIcons.strokeRoundedPencilEdit01,
+                color: c.textPrimary,
+                size: 22),
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const CreateBudScreen()),
+              );
+            },
           ),
-          for (final category in _categories) ...[
-            SliverToBoxAdapter(child: _SectionLabel(category)),
-            SliverToBoxAdapter(
-              child: FloatingCard(
-                padding: EdgeInsets.zero,
-                child: _CategorySection(category: category),
-              ),
-            ),
-          ],
-          const SliverToBoxAdapter(child: SizedBox(height: 48)),
         ],
       ),
+      drawer: const AppDrawer(active: DrawerItem.buds),
+      body: Consumer<BudsState>(
+        builder: (context, budsState, _) {
+          final topPad =
+              MediaQuery.of(context).padding.top + kToolbarHeight;
+
+          if (budsState.isLoadingCatalog) {
+            return const Center(child: CircularProgressIndicator());
+          }
+
+          final isOffline = budsState.catalog.isEmpty;
+
+          if (isOffline) {
+            return _OfflineView(
+              installed: budsState.installed,
+              topPad: topPad,
+              deviceId: _deviceId,
+            );
+          }
+
+          // Online: full marketplace
+          final catalogCategories = _categories
+              .where((cat) =>
+                  budsState.catalog.any((b) => b.category == cat))
+              .toList();
+
+          return CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(child: SizedBox(height: topPad + 8)),
+              for (final category in catalogCategories) ...[
+                SliverToBoxAdapter(child: _SectionLabel(category)),
+                SliverToBoxAdapter(
+                  child: FloatingCard(
+                    padding: EdgeInsets.zero,
+                    child: _CategorySection(
+                      category: category,
+                      deviceId: _deviceId,
+                      buds: budsState.catalog
+                          .where((b) => b.category == category)
+                          .toList(),
+                    ),
+                  ),
+                ),
+              ],
+              const SliverToBoxAdapter(child: SizedBox(height: 48)),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+// Offline state: slide-down panel + installed buds list
+class _OfflineView extends StatefulWidget {
+  final List<BudPersona> installed;
+  final double topPad;
+  final String? deviceId;
+  const _OfflineView({
+    required this.installed,
+    required this.topPad,
+    required this.deviceId,
+  });
+
+  @override
+  State<_OfflineView> createState() => _OfflineViewState();
+}
+
+class _OfflineViewState extends State<_OfflineView>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  late final Animation<Offset> _slide;
+  late final Animation<double> _fade;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 380),
+    );
+    _slide = Tween<Offset>(
+      begin: const Offset(0, -1),
+      end: Offset.zero,
+    ).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic));
+    _fade = CurvedAnimation(parent: _ctrl, curve: Curves.easeOut);
+    _ctrl.forward();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Stack(
+      children: [
+        // Content list
+        CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(
+                child: SizedBox(height: widget.topPad + 52)),
+            if (widget.installed.isEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 32),
+                  child: Center(
+                    child: Text(
+                      'No buds added yet',
+                      style: GoogleFonts.poppins(
+                          fontSize: 14, color: c.textMuted),
+                    ),
+                  ),
+                ),
+              )
+            else ...[
+              const SliverToBoxAdapter(child: _SectionLabel('My Buds')),
+              SliverToBoxAdapter(
+                child: FloatingCard(
+                  padding: EdgeInsets.zero,
+                  child: _CategorySection(
+                      category: '', deviceId: widget.deviceId, buds: widget.installed),
+                ),
+              ),
+            ],
+            const SliverToBoxAdapter(child: SizedBox(height: 48)),
+          ],
+        ),
+
+        // Offline drawer panel sliding from above
+        Positioned(
+          top: widget.topPad,
+          left: 0,
+          right: 0,
+          child: SlideTransition(
+            position: _slide,
+            child: FadeTransition(
+              opacity: _fade,
+              child: Container(
+                margin: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF1E1E2C)
+                      : const Color(0xFFF0F0F8),
+                  borderRadius: const BorderRadius.vertical(
+                      bottom: Radius.circular(18)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.18),
+                      blurRadius: 20,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: c.surfaceHigh,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Center(
+                        child: HugeIcon(
+                          icon: HugeIcons.strokeRoundedWifi02,
+                          color: c.textMuted,
+                          size: 18,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'You are offline',
+                            style: GoogleFonts.poppins(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: c.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            'Showing your added buds only',
+                            style: GoogleFonts.poppins(
+                              fontSize: 11,
+                              color: c.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -77,16 +309,21 @@ class _SectionLabel extends StatelessWidget {
 
 class _CategorySection extends StatelessWidget {
   final String category;
-  const _CategorySection({required this.category});
+  final List<BudPersona> buds;
+  final String? deviceId;
+  const _CategorySection({
+    required this.category,
+    required this.buds,
+    required this.deviceId,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final buds = budCatalog.where((b) => b.category == category).toList();
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         for (int i = 0; i < buds.length; i++) ...[
-          _BudRow(bud: buds[i]),
+          _BudRow(bud: buds[i], deviceId: deviceId),
           if (i < buds.length - 1)
             const Divider(height: 1, indent: 48, endIndent: 0),
         ],
@@ -97,7 +334,8 @@ class _CategorySection extends StatelessWidget {
 
 class _BudRow extends StatelessWidget {
   final BudPersona bud;
-  const _BudRow({required this.bud});
+  final String? deviceId;
+  const _BudRow({required this.bud, required this.deviceId});
 
   @override
   Widget build(BuildContext context) {
@@ -126,14 +364,16 @@ class _BudRow extends StatelessWidget {
                     style: GoogleFonts.poppins(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      color: isActive ? BudsColors.primary : c.textPrimary,
+                      color:
+                          isActive ? BudsColors.primary : c.textPrimary,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   Text(
                     bud.tagline,
-                    style: GoogleFonts.poppins(fontSize: 12, color: c.textMuted),
+                    style: GoogleFonts.poppins(
+                        fontSize: 12, color: c.textMuted),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -148,24 +388,15 @@ class _BudRow extends StatelessWidget {
     );
   }
 
-  Widget _trailing(BuildContext context, BudsState buds, bool isInstalled, bool isActive) {
+  Widget _trailing(BuildContext context, BudsState buds, bool isInstalled,
+      bool isActive) {
     final chat = context.read<ChatState>();
 
     if (isActive) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const HugeIcon(icon: HugeIcons.strokeRoundedCheckmarkCircle01, color: BudsColors.primary, size: 16),
-          const SizedBox(width: 4),
-          Text(
-            'Active',
-            style: GoogleFonts.poppins(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: BudsColors.primary,
-            ),
-          ),
-        ],
+      return const HugeIcon(
+        icon: HugeIcons.strokeRoundedCheckmarkCircle01,
+        color: BudsColors.primary,
+        size: 20,
       );
     }
 
@@ -177,8 +408,10 @@ class _BudRow extends StatelessWidget {
             foregroundColor: BudsColors.primary,
             side: const BorderSide(color: BudsColors.primary),
             padding: const EdgeInsets.symmetric(horizontal: 14),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            textStyle: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600),
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8)),
+            textStyle: GoogleFonts.poppins(
+                fontSize: 12, fontWeight: FontWeight.w600),
           ),
           onPressed: () {
             HapticFeedback.lightImpact();
@@ -197,8 +430,10 @@ class _BudRow extends StatelessWidget {
           backgroundColor: BudsColors.primary,
           foregroundColor: Colors.white,
           padding: const EdgeInsets.symmetric(horizontal: 14),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          textStyle: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8)),
+          textStyle: GoogleFonts.poppins(
+              fontSize: 12, fontWeight: FontWeight.w600),
         ),
         onPressed: () {
           HapticFeedback.mediumImpact();
@@ -209,7 +444,8 @@ class _BudRow extends StatelessWidget {
     );
   }
 
-  void _showDetail(BuildContext context, BudsState buds, bool isInstalled, bool isActive) {
+  void _showDetail(BuildContext context, BudsState buds, bool isInstalled,
+      bool isActive) {
     final c = BudsColors.of(context);
     final chat = context.read<ChatState>();
 
@@ -224,7 +460,8 @@ class _BudRow extends StatelessWidget {
         builder: (sheetCtx, controller) => Container(
           decoration: BoxDecoration(
             color: c.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(20)),
           ),
           child: ListView(
             controller: controller,
@@ -264,19 +501,51 @@ class _BudRow extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 bud.tagline,
-                style: GoogleFonts.poppins(fontSize: 13, color: c.textMuted),
+                style:
+                    GoogleFonts.poppins(fontSize: 13, color: c.textMuted),
               ),
               const SizedBox(height: 12),
               Text(
                 bud.description,
-                style: GoogleFonts.poppins(fontSize: 13.5, color: c.textPrimary, height: 1.6),
+                style: GoogleFonts.poppins(
+                    fontSize: 13.5, color: c.textPrimary, height: 1.6),
               ),
               const SizedBox(height: 24),
-              if (isInstalled)
+              if (isInstalled) ...[
+                if (bud.publisherId != null &&
+                    bud.publisherId == deviceId) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: BudsColors.primary,
+                        side: const BorderSide(color: BudsColors.primary),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        textStyle: GoogleFonts.poppins(
+                            fontSize: 14, fontWeight: FontWeight.w600),
+                      ),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        Navigator.of(sheetCtx).pop();
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => CreateBudScreen(editBud: bud),
+                          ),
+                        );
+                      },
+                      child: const Text('Edit'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 TextButton(
                   style: TextButton.styleFrom(
                     foregroundColor: BudsColors.error,
-                    textStyle: GoogleFonts.poppins(fontSize: 13, fontWeight: FontWeight.w500),
+                    textStyle: GoogleFonts.poppins(
+                        fontSize: 13, fontWeight: FontWeight.w500),
                   ),
                   onPressed: () {
                     HapticFeedback.lightImpact();
@@ -288,7 +557,8 @@ class _BudRow extends StatelessWidget {
                     Navigator.of(sheetCtx).pop();
                   },
                   child: const Text('Remove'),
-                )
+                ),
+              ]
               else
                 SizedBox(
                   width: double.infinity,
@@ -297,15 +567,17 @@ class _BudRow extends StatelessWidget {
                       backgroundColor: BudsColors.primary,
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      textStyle: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w600),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                      textStyle: GoogleFonts.poppins(
+                          fontSize: 14, fontWeight: FontWeight.w600),
                     ),
                     onPressed: () {
                       HapticFeedback.mediumImpact();
                       buds.install(bud.id);
                       Navigator.of(sheetCtx).pop();
                     },
-                    child: const Text('Add to my buds'),
+                    child: const Text('Add'),
                   ),
                 ),
             ],

@@ -78,6 +78,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             const _SectionHeader('Model Init'),
             _ModelInitSection(s, _contextCtrl),
+            const _SectionHeader('Generation'),
+            _GenerationSection(s),
             const _SectionHeader('Advanced'),
             _AdvancedSection(s),
             const _SectionHeader('Memory'),
@@ -86,6 +88,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _ModelLoadingSection(s),
             const _SectionHeader('App'),
             _AppSettingsSection(s),
+            const _SectionHeader('Persona'),
+            _PersonaSection(s),
             const _SectionHeader('API'),
             _ApiSection(s),
             const _SectionHeader('Cache & Storage'),
@@ -355,7 +359,7 @@ class _ModelInitSection extends StatelessWidget {
           if (Platform.isIOS) ...[
             const SizedBox(height: 6),
             Text(
-              'Auto-configured for your device. Lower if load fails.',
+              'Lower if loading fails',
               style: GoogleFonts.poppins(
                   color: BudsColors.of(context).textMuted, fontSize: 11),
             ),
@@ -380,7 +384,7 @@ class _AdvancedSection extends StatelessWidget {
         child: ExpansionTile(
           tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          title: _label(context, 'Advanced Settings'),
+          title: _label(context, 'Advanced'),
           leading: HugeIcon(
             icon: HugeIcons.strokeRoundedSettings02,
             color: c.textMuted,
@@ -553,6 +557,53 @@ class _AppSettingsSection extends StatelessWidget {
             value: s.displayMemoryUsage,
             onChanged: (v) => s.set((x) => x.displayMemoryUsage = v),
           ),
+          Divider(height: 1, color: c.border),
+          _SwitchRow(
+            label: 'Haptics',
+            value: s.hapticFeedback,
+            onChanged: (v) => s.set((x) => x.hapticFeedback = v),
+          ),
+          Divider(height: 1, color: c.border),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _label(context, 'Font Size'),
+                    Text(
+                      '${s.fontSize.toInt()}pt',
+                      style: GoogleFonts.poppins(
+                          color: BudsColors.primary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: s.fontSize.clamp(12.0, 20.0),
+                  min: 12,
+                  max: 20,
+                  divisions: 8,
+                  onChanged: (v) => s.set((x) => x.fontSize = v),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: c.border),
+          _SwitchRow(
+            label: 'Show Tokens/sec',
+            value: s.showTokensPerSec,
+            onChanged: (v) => s.set((x) => x.showTokensPerSec = v),
+          ),
+          Divider(height: 1, color: c.border),
+          _SwitchRow(
+            label: 'Auto-clear Chat',
+            value: s.autoClearChat,
+            onChanged: (v) => s.set((x) => x.autoClearChat = v),
+          ),
         ],
       ),
     );
@@ -567,28 +618,64 @@ class _ApiSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
     return FloatingCard(
-      padding: const EdgeInsets.all(16),
-      child: Row(
+      padding: EdgeInsets.zero,
+      child: Column(
         children: [
-          HugeIcon(icon: HugeIcons.strokeRoundedKey01, color: c.textMuted, size: 20),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
               children: [
-                _label(context, 'HuggingFace Token'),
-                _sublabel(context, s.hfToken != null ? 'Token saved' : 'Not set'),
+                HugeIcon(icon: HugeIcons.strokeRoundedKey01, color: c.textMuted, size: 20),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _label(context, 'HuggingFace Token'),
+                      _sublabel(context, s.hfToken != null ? 'Saved' : 'Not set'),
+                    ],
+                  ),
+                ),
+                FilledButton(
+                  onPressed: () => _showTokenSheet(context, s),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text('Set Token', style: GoogleFonts.poppins(fontSize: 13)),
+                ),
               ],
             ),
           ),
-          FilledButton(
-            onPressed: () => _showTokenSheet(context, s),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          Divider(height: 1, color: c.border),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _label(context, 'Remote Timeout'),
+                    Text(
+                      '${s.remoteModelTimeoutSecs}s',
+                      style: GoogleFonts.poppins(
+                          color: BudsColors.primary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: s.remoteModelTimeoutSecs.toDouble().clamp(15.0, 120.0),
+                  min: 15,
+                  max: 120,
+                  divisions: 21,
+                  onChanged: (v) => s.set((x) => x.remoteModelTimeoutSecs = v.toInt()),
+                ),
+              ],
             ),
-            child: Text('Set Token', style: GoogleFonts.poppins(fontSize: 13)),
           ),
         ],
       ),
@@ -658,49 +745,8 @@ class _TokenSheetState extends State<_TokenSheet> {
                   fontSize: 16,
                   fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
-          Text('Required to access gated models',
+          Text('huggingface.co › Settings › Access Tokens',
               style: GoogleFonts.poppins(color: c.textMuted, fontSize: 12)),
-          const SizedBox(height: 16),
-          FloatingCard(
-            margin: EdgeInsets.zero,
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('How to get a token',
-                    style: GoogleFonts.poppins(
-                        color: c.textPrimary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600)),
-                const SizedBox(height: 8),
-                ...[
-                  'Go to huggingface.co and sign in',
-                  'Navigate to Settings > Access Tokens',
-                  'Create a token with "read" access',
-                  'Copy the token and paste below',
-                ].asMap().entries.map(
-                      (e) => Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('${e.key + 1}. ',
-                                style: GoogleFonts.poppins(
-                                    color: BudsColors.primary,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600)),
-                            Expanded(
-                              child: Text(e.value,
-                                  style: GoogleFonts.poppins(
-                                      color: c.textMuted, fontSize: 12)),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-              ],
-            ),
-          ),
           const SizedBox(height: 16),
           TextField(
             controller: _ctrl,
@@ -723,6 +769,154 @@ class _TokenSheetState extends State<_TokenSheet> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _GenerationSection extends StatelessWidget {
+  final SettingsState s;
+  const _GenerationSection(this.s);
+
+  @override
+  Widget build(BuildContext context) {
+    return FloatingCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _GenerationSlider(
+            label: 'Top-P',
+            value: s.defaultTopP,
+            min: 0.0,
+            max: 1.0,
+            divisions: 100,
+            display: s.defaultTopP.toStringAsFixed(2),
+            onChanged: (v) => s.set((x) => x.defaultTopP = v),
+          ),
+          _GenerationSlider(
+            label: 'Top-K',
+            value: s.defaultTopK.toDouble(),
+            min: 1,
+            max: 100,
+            divisions: 99,
+            display: s.defaultTopK.toString(),
+            onChanged: (v) => s.set((x) => x.defaultTopK = v.toInt()),
+          ),
+          _GenerationSlider(
+            label: 'Repeat Penalty',
+            value: s.defaultRepeatPenalty,
+            min: 1.0,
+            max: 1.5,
+            divisions: 50,
+            display: s.defaultRepeatPenalty.toStringAsFixed(2),
+            onChanged: (v) => s.set((x) => x.defaultRepeatPenalty = v),
+          ),
+          _GenerationSlider(
+            label: 'Min-P',
+            value: s.defaultMinP,
+            min: 0.0,
+            max: 0.2,
+            divisions: 40,
+            display: s.defaultMinP.toStringAsFixed(3),
+            onChanged: (v) => s.set((x) => x.defaultMinP = v),
+          ),
+          const SizedBox(height: 4),
+          _sublabel(context, 'Per-bud values take priority'),
+        ],
+      ),
+    );
+  }
+}
+
+class _GenerationSlider extends StatelessWidget {
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String display;
+  final ValueChanged<double> onChanged;
+
+  const _GenerationSlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.display,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            _label(context, label),
+            Text(
+              display,
+              style: GoogleFonts.poppins(
+                  color: BudsColors.primary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+        Slider(
+          value: value.clamp(min, max),
+          min: min,
+          max: max,
+          divisions: divisions,
+          onChanged: onChanged,
+        ),
+      ],
+    );
+  }
+}
+
+class _PersonaSection extends StatefulWidget {
+  final SettingsState s;
+  const _PersonaSection(this.s);
+
+  @override
+  State<_PersonaSection> createState() => _PersonaSectionState();
+}
+
+class _PersonaSectionState extends State<_PersonaSection> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.s.globalSystemPrompt);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FloatingCard(
+      padding: const EdgeInsets.all(16),
+      child: TextField(
+        controller: _ctrl,
+        minLines: 3,
+        maxLines: 8,
+        style: GoogleFonts.poppins(
+            color: BudsColors.of(context).textPrimary, fontSize: 14),
+        decoration: InputDecoration(
+          hintText: 'Global context for every bud',
+          hintStyle: GoogleFonts.poppins(
+              color: BudsColors.of(context).textMuted, fontSize: 14),
+        ),
+        onChanged: (val) => widget.s.set((x) => x.globalSystemPrompt = val),
       ),
     );
   }

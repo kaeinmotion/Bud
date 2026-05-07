@@ -75,13 +75,6 @@ class AppDrawer extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: BudsColors.primary,
                     borderRadius: BorderRadius.circular(3),
-                    boxShadow: [
-                      BoxShadow(
-                        color: BudsColors.primary.withValues(alpha: 0.5),
-                        blurRadius: 6,
-                        spreadRadius: 0,
-                      ),
-                    ],
                   ),
                 ),
               ),
@@ -220,13 +213,6 @@ class _AnimatedDrawerItemState extends State<_AnimatedDrawerItem>
                     decoration: BoxDecoration(
                       color: BudsColors.primary,
                       borderRadius: BorderRadius.circular(3),
-                      boxShadow: [
-                        BoxShadow(
-                          color: BudsColors.primary.withValues(alpha: 0.5),
-                          blurRadius: 6,
-                          spreadRadius: 0,
-                        ),
-                      ],
                     ),
                   ),
                 ),

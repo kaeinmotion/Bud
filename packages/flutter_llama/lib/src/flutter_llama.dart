@@ -214,6 +214,27 @@ class FlutterLlama {
     }
   }
 
+  /// Returns the fraction [0.0, 1.0] of the KV cache currently in use.
+  Future<double> getContextFill() async {
+    try {
+      final v = await _channel.invokeMethod<double>('getContextFill');
+      return v ?? 0.0;
+    } catch (_) {
+      return 0.0;
+    }
+  }
+
+  /// Smoothed tokens-per-second for the current or most recent generation.
+  /// Returns 0.0 before the second token has been produced.
+  Future<double> getTokensPerSec() async {
+    try {
+      final v = await _channel.invokeMethod<double>('getTokensPerSec');
+      return v ?? 0.0;
+    } catch (_) {
+      return 0.0;
+    }
+  }
+
   /// Stop ongoing generation
   Future<void> stopGeneration() async {
     try {
