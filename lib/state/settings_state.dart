@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 import '../app/constants.dart';
 import '../models/model_config.dart';
 import '../services/bud_storage.dart';
@@ -127,19 +129,28 @@ class SettingsState extends ChangeNotifier {
   /// Wipes ALL app data: models, chat history, settings, SharedPreferences.
   /// The caller is responsible for unloading any active model before calling this.
   Future<void> resetAll() async {
-    // 1. Delete the entire Bud data directory (models + chat + settings).
+    // 1. Delete the entire Bud data directory (models + installed buds + settings).
     try {
       final dir = await BudStorage.budDir;
       if (await dir.exists()) await dir.delete(recursive: true);
     } catch (_) {}
 
-    // 2. Clear legacy SharedPreferences keys.
+    // 2. Delete the SQLite conversation database (stored outside BudStorage).
     try {
-      final p = await SharedPreferences.getInstance();
-      await p.clear();
+      final dbDir = await getDatabasesPath();
+      for (final suffix in ['', '-wal', '-shm']) {
+        final f = File(p.join(dbDir, 'bud_conversations.db$suffix'));
+        if (await f.exists()) await f.delete();
+      }
     } catch (_) {}
 
-    // 3. Re-initialize defaults and re-create directory structure.
+    // 3. Clear all SharedPreferences.
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.clear();
+    } catch (_) {}
+
+    // 4. Re-initialize defaults and re-create directory structure.
     await _applyOptimalSettings();
     await _save();
     notifyListeners();

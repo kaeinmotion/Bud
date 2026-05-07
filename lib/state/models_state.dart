@@ -316,7 +316,7 @@ class ModelsState extends ChangeNotifier {
 
   /// Called by LifecycleObserver when app resumes after autoOffload unloaded the model.
   Future<void> reloadLastModel() async {
-    if (_loadedPath == null) return;
+    if (_loadedPath == null || _localModels.isEmpty) return;
     final path = _loadedPath!;
     final local = _localModels.firstWhere(
       (m) => m.localPath == path,

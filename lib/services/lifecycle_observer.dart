@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'llm_service.dart';
 import '../state/chat_state.dart';
@@ -31,7 +32,7 @@ class LifecycleObserver with WidgetsBindingObserver {
         state == AppLifecycleState.detached) {
       // Always flush pending chat messages on background/close so the current
       // session survives a force-quit or swipe-away between sends.
-      chatState?.flushPending().catchError((_) {});
+      unawaited(chatState?.flushPending().catchError((_) {}));
 
       if (_settings.autoOffload && _llmService.isLoaded) {
         _llmService.unloadModel();

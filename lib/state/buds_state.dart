@@ -45,8 +45,14 @@ class BudsState extends ChangeNotifier {
     if (live != null) {
       _catalog = live;
     } else {
-      // Offline: expose installed buds through the catalog so they remain visible
-      _catalog = _installed.values.toList();
+      // Offline: installed buds + full local fallback catalog so the app is
+      // never empty on first launch without network.
+      final installed = _installed.values.toList();
+      final fallbackIds = installed.map((b) => b.id).toSet();
+      _catalog = [
+        ...installed,
+        ...budCatalog.where((b) => !fallbackIds.contains(b.id)),
+      ];
     }
 
     await BudRepository.migrateIfNeeded(_installed.values.toList());
