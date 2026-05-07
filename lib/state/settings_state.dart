@@ -41,6 +41,22 @@ class SettingsState extends ChangeNotifier {
 
   // Remote model
   String? remoteModelAddress;
+  int remoteModelTimeoutSecs = 60;
+
+  // Generation defaults (per-bud overrides these)
+  double defaultTopP = 0.95;
+  int defaultTopK = 40;
+  double defaultRepeatPenalty = 1.1;
+  double defaultMinP = 0.05;
+
+  // Persona
+  String globalSystemPrompt = '';
+
+  // App behavior
+  bool autoClearChat = false;
+  bool hapticFeedback = true;
+  double fontSize = 14.0;
+  bool showTokensPerSec = false;
 
   Future<void> load() async {
     try {
@@ -71,7 +87,17 @@ class SettingsState extends ChangeNotifier {
       isDarkTheme        = j['isDarkTheme']        as bool?   ?? true;
       displayMemoryUsage = j['displayMemoryUsage'] as bool?   ?? false;
       hfToken            = j['hfToken']            as String?;
-      remoteModelAddress = j['remoteModelAddress'] as String?;
+      remoteModelAddress          = j['remoteModelAddress']          as String?;
+      remoteModelTimeoutSecs      = (j['remoteModelTimeoutSecs']      as num?)?.toInt()    ?? 60;
+      defaultTopP                 = (j['defaultTopP']                 as num?)?.toDouble() ?? 0.95;
+      defaultTopK                 = (j['defaultTopK']                 as num?)?.toInt()    ?? 40;
+      defaultRepeatPenalty        = (j['defaultRepeatPenalty']        as num?)?.toDouble() ?? 1.1;
+      defaultMinP                 = (j['defaultMinP']                 as num?)?.toDouble() ?? 0.05;
+      globalSystemPrompt          = j['globalSystemPrompt']           as String? ?? '';
+      autoClearChat               = j['autoClearChat']                as bool?   ?? false;
+      hapticFeedback              = j['hapticFeedback']               as bool?   ?? true;
+      fontSize                    = (j['fontSize']                    as num?)?.toDouble() ?? 14.0;
+      showTokensPerSec            = j['showTokensPerSec']             as bool?   ?? false;
     } catch (_) {}
     notifyListeners();
   }
@@ -140,7 +166,17 @@ class SettingsState extends ChangeNotifier {
       isDarkTheme        = p.getBool('isDarkTheme')          ?? true;
       displayMemoryUsage = p.getBool('displayMemoryUsage')   ?? false;
       hfToken            = p.getString('hfToken');
-      remoteModelAddress = p.getString('remoteModelAddress');
+      remoteModelAddress     = p.getString('remoteModelAddress');
+      remoteModelTimeoutSecs = p.getInt('remoteModelTimeoutSecs')    ?? 60;
+      defaultTopP            = p.getDouble('defaultTopP')            ?? 0.95;
+      defaultTopK            = p.getInt('defaultTopK')               ?? 40;
+      defaultRepeatPenalty   = p.getDouble('defaultRepeatPenalty')   ?? 1.1;
+      defaultMinP            = p.getDouble('defaultMinP')            ?? 0.05;
+      globalSystemPrompt     = p.getString('globalSystemPrompt')     ?? '';
+      autoClearChat          = p.getBool('autoClearChat')            ?? false;
+      hapticFeedback         = p.getBool('hapticFeedback')           ?? true;
+      fontSize               = p.getDouble('fontSize')               ?? 14.0;
+      showTokensPerSec       = p.getBool('showTokensPerSec')         ?? false;
       await _save();
     } catch (_) {}
   }
@@ -174,7 +210,17 @@ class SettingsState extends ChangeNotifier {
         'isDarkTheme':        isDarkTheme,
         'displayMemoryUsage': displayMemoryUsage,
         'hfToken':            hfToken,
-        'remoteModelAddress': remoteModelAddress,
+        'remoteModelAddress':     remoteModelAddress,
+        'remoteModelTimeoutSecs': remoteModelTimeoutSecs,
+        'defaultTopP':            defaultTopP,
+        'defaultTopK':            defaultTopK,
+        'defaultRepeatPenalty':   defaultRepeatPenalty,
+        'defaultMinP':            defaultMinP,
+        'globalSystemPrompt':     globalSystemPrompt,
+        'autoClearChat':          autoClearChat,
+        'hapticFeedback':         hapticFeedback,
+        'fontSize':               fontSize,
+        'showTokensPerSec':       showTokensPerSec,
       };
       await file.writeAsString(const JsonEncoder.withIndent('  ').convert(j));
     } catch (_) {}

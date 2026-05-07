@@ -244,73 +244,73 @@ class ModelsState extends ChangeNotifier {
 
     bool success = false;
 
-    if (model.isAudioClassifier) {
-      final err = await _audioClassifierService.loadModel(model.localPath);
-      if (err == null) {
-        success = true;
-        _loadedPath = model.localPath;
-        _chatState?.setCurrentModelId(model.modelId);
-        _chatState?.setAudioClassifierService(_audioClassifierService);
-      } else {
-        _error = err;
-        success = false;
-      }
-    } else if (model.isCoreML) {
-      final err = await _coreMLService.loadModel(model.localPath);
-      if (err != null && err.contains('tokenizer')) {
-        // Warn but still consider loaded (model can run, generation will explain issue)
-        _error = err;
-        success = true;
-      } else if (err != null) {
-        _error = err;
-        success = false;
-      } else {
-        success = true;
-      }
-      if (success) {
-        _loadedPath = model.localPath;
-        _chatState?.setCurrentModelId(model.modelId);
-        _chatState?.setCoreMLService(_coreMLService);
-      }
-    } else {
-      // Hard RAM block for GGUF
-      final ramCompat = await _deviceService.check(model.size);
-      if (ramCompat.tooLargeForRam) {
-        _error = 'Model too large for device RAM. Use a smaller quantization.';
-        _isLoading = false;
-        notifyListeners();
-        return false;
-      }
-
-      final baseConfig =
-          await ModelConfigService.loadOrCompute(model.filename, model.size);
-      final attempts = [baseConfig, ...ModelConfigService.fallbacks(baseConfig)];
-
-      for (final config in attempts) {
-        _settings.applyModelConfig(config);
-        try {
-          success = await _llmService.loadModel(model.localPath, _settings);
-        } catch (_) {
-          success = false;
+    try {
+      if (model.isAudioClassifier) {
+        final err = await _audioClassifierService.loadModel(model.localPath);
+        if (err == null) {
+          success = true;
+          _loadedPath = model.localPath;
+          _chatState?.setCurrentModelId(model.modelId);
+          _chatState?.setAudioClassifierService(_audioClassifierService);
+        } else {
+          _error = err;
+        }
+      } else if (model.isCoreML) {
+        final err = await _coreMLService.loadModel(model.localPath);
+        if (err != null && err.contains('tokenizer')) {
+          _error = err;
+          success = true;
+        } else if (err != null) {
+          _error = err;
+        } else {
+          success = true;
         }
         if (success) {
-          await ModelConfigService.save(model.filename, config);
-          await _settings.save();
-          break;
+          _loadedPath = model.localPath;
+          _chatState?.setCurrentModelId(model.modelId);
+          _chatState?.setCoreMLService(_coreMLService);
+        }
+      } else {
+        final ramCompat = await _deviceService.check(model.size);
+        if (ramCompat.tooLargeForRam) {
+          _error = 'Model too large for device RAM. Use a smaller quantization.';
+          return false;
+        }
+
+        final baseConfig =
+            await ModelConfigService.loadOrCompute(model.filename, model.size);
+        final attempts = [baseConfig, ...ModelConfigService.fallbacks(baseConfig)];
+
+        for (final config in attempts) {
+          _settings.applyModelConfig(config);
+          try {
+            success = await _llmService.loadModel(model.localPath, _settings);
+          } catch (_) {
+            success = false;
+          }
+          if (success) {
+            await ModelConfigService.save(model.filename, config);
+            await _settings.save();
+            break;
+          }
+        }
+
+        if (success) {
+          _loadedPath = model.localPath;
+          _chatState?.setCurrentModelId(model.modelId);
+          _chatState?.setCoreMLService(null);
+        } else {
+          _error = 'Load failed. Try a smaller model or lower GPU layers in Settings.';
         }
       }
-
-      if (success) {
-        _loadedPath = model.localPath;
-        _chatState?.setCurrentModelId(model.modelId);
-        _chatState?.setCoreMLService(null); // back to llama.cpp
-      } else {
-        _error = 'Load failed. Try a smaller model or lower GPU layers in Settings.';
-      }
+    } catch (e) {
+      _error = 'Load failed: ${e.toString().split('\n').first}';
+      success = false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
     }
 
-    _isLoading = false;
-    notifyListeners();
     return success;
   }
 
@@ -435,19 +435,31 @@ class ModelsState extends ChangeNotifier {
   }
 
   // Scans Bud folder for .gguf files not in metadata and re-registers them.
+  // Deduplicates by filename — if the same filename appears in multiple directories,
+  // keeps the largest copy (most likely to be a complete download).
+  // Skips files under 10 MB to avoid corrupt partial downloads from being registered.
+  static const _minModelBytes = 10 * 1024 * 1024; // 10 MB
+
   Future<List<LocalModel>> _recoverOrphanedModels(List<LocalModel> known) async {
     try {
       final base = await BudStorage.budDir;
       final knownPaths = known.map((m) => m.localPath).toSet();
-      final recovered = <LocalModel>[];
+      // Skip any filename already covered by a known (persisted) model.
+      final knownFilenames = known.map((m) => m.filename).toSet();
+      // filename → best candidate so far
+      final best = <String, LocalModel>{};
 
       for (final entity in base.listSync(recursive: true).whereType<File>()) {
         if (!entity.path.endsWith('.gguf')) continue;
         if (knownPaths.contains(entity.path)) continue;
-
         final filename = entity.uri.pathSegments.last;
+        if (knownFilenames.contains(filename)) continue;
+
         final filenameLower = filename.toLowerCase();
         final fileStat = await entity.stat();
+
+        // Skip suspiciously small files — likely interrupted/corrupt downloads.
+        if (fileStat.size < _minModelBytes) continue;
 
         // Try to match against a curated model by repo name keywords.
         CuratedModel? match;
@@ -466,16 +478,22 @@ class ModelsState extends ChangeNotifier {
         }
 
         final modelId = match?.hfRepoId ?? filename.replaceAll('.gguf', '');
-        recovered.add(LocalModel(
+        final candidate = LocalModel(
           modelId: modelId,
           filename: filename,
           localPath: entity.path,
           size: fileStat.size,
           downloadedAt: fileStat.modified,
-        ));
+        );
+
+        // Keep the largest copy when duplicates exist (larger = more complete).
+        final existing = best[filename];
+        if (existing == null || candidate.size > existing.size) {
+          best[filename] = candidate;
+        }
       }
 
-      return recovered;
+      return best.values.toList();
     } catch (_) {
       return [];
     }

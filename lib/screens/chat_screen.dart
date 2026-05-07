@@ -81,7 +81,19 @@ class _ChatScreenState extends State<ChatScreen> {
     _inputController.clear();
     setState(() => _attachment = null);
     context.read<ChatState>().sendMessage(text, attachment: attachment);
-    _scrollToBottom();
+    _scrollToBottomForce();
+  }
+
+  // Unconditional scroll — used at send time so the new message is always visible.
+  void _scrollToBottomForce() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scrollController.hasClients) return;
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
+    });
   }
 
   void _scrollToBottom() {
@@ -193,14 +205,20 @@ class _ChatScreenState extends State<ChatScreen> {
                       controller: _scrollController,
                       padding: EdgeInsets.fromLTRB(16, topInset + 8, 16, 16),
                       itemCount: chat.messages.length,
-                      itemBuilder: (_, i) => _Bubble(
-                        message: chat.messages[i],
-                        streamingNotifier: (i == chat.messages.length - 1 &&
-                                chat.isGenerating)
-                            ? context.read<ChatState>().streamingContent
-                            : null,
-                        isLast: i == chat.messages.length - 1,
-                      ),
+                      itemBuilder: (_, i) {
+                        final isLastMsg = i == chat.messages.length - 1;
+                        final cs = context.read<ChatState>();
+                        return _Bubble(
+                          message: chat.messages[i],
+                          streamingNotifier: (isLastMsg && chat.isGenerating)
+                              ? cs.streamingContent
+                              : null,
+                          toolStatusNotifier: (isLastMsg && chat.isGenerating)
+                              ? cs.toolStatus
+                              : null,
+                          isLast: isLastMsg,
+                        );
+                      },
                     ),
                   ),
                 // Error banner floats just below the AppBar — tap to dismiss
@@ -301,35 +319,40 @@ class _EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
+    final imgSize = (MediaQuery.of(context).size.width * 0.38).clamp(0.0, 160.0);
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SvgPicture.asset(c.logoAsset, width: 130, height: 130, fit: BoxFit.contain, colorFilter: ColorFilter.mode(c.logoColor(context), BlendMode.srcIn)),
-            const SizedBox(height: 20),
-            Text(
-              'No model loaded',
-              style: GoogleFonts.poppins(
-                color: c.textPrimary,
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
-              ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: imgSize,
+            height: imgSize,
+            child: SvgPicture.asset(
+              'assets/logo2.svg',
+              fit: BoxFit.contain,
+              colorFilter: ColorFilter.mode(c.textPrimary, BlendMode.srcIn),
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Download a model to start chatting.',
-              textAlign: TextAlign.center,
-              style: GoogleFonts.poppins(color: c.textMuted, fontSize: 13),
+          ),
+          const SizedBox(height: 20),
+          Text(
+            'No model loaded',
+            style: GoogleFonts.poppins(
+              color: c.textPrimary,
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
             ),
-            const SizedBox(height: 24),
-            FilledButton(
-              onPressed: onDownload,
-              child: const Text('Browse Models'),
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Download a model to get started.',
+            style: GoogleFonts.poppins(color: c.textMuted, fontSize: 13),
+          ),
+          const SizedBox(height: 28),
+          FilledButton(
+            onPressed: onDownload,
+            child: const Text('Browse Models'),
+          ),
+        ],
       ),
     );
   }
@@ -715,7 +738,7 @@ class _InputBarState extends State<_InputBar> {
                       height: 36,
                       decoration: BoxDecoration(
                         color: _listening
-                            ? BudsColors.primary.withValues(alpha: 0.10)
+                            ? c.surfaceHigh
                             : Colors.transparent,
                         shape: BoxShape.circle,
                       ),
@@ -997,14 +1020,24 @@ class _SendButton extends StatelessWidget {
 class _Bubble extends StatelessWidget {
   final ChatMessage message;
   final ValueNotifier<String>? streamingNotifier;
+  final ValueNotifier<String?>? toolStatusNotifier;
   final bool isLast;
-  const _Bubble({required this.message, this.streamingNotifier, this.isLast = false});
+  const _Bubble({
+    required this.message,
+    this.streamingNotifier,
+    this.toolStatusNotifier,
+    this.isLast = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     return message.role == MessageRole.user
         ? _UserBubble(message: message)
-        : _AssistantText(message: message, streamingNotifier: streamingNotifier, isLast: isLast);
+        : _AssistantText(
+            message: message,
+            streamingNotifier: streamingNotifier,
+            toolStatusNotifier: toolStatusNotifier,
+            isLast: isLast);
   }
 }
 
@@ -1017,6 +1050,7 @@ class _UserBubble extends StatelessWidget {
     final hasImage = message.imagePath != null;
     final hasDoc = message.attachmentName != null;
     final hasText = message.content.isNotEmpty;
+    final fontSize = context.select<SettingsState, double>((s) => s.fontSize);
 
     return Align(
       alignment: Alignment.centerRight,
@@ -1099,7 +1133,7 @@ class _UserBubble extends StatelessWidget {
                   child: SelectableText(
                     message.content,
                     style: GoogleFonts.poppins(
-                        color: Colors.white, fontSize: 14, height: 1.5),
+                        color: Colors.white, fontSize: fontSize, height: 1.5),
                   ),
                 ),
             ],
@@ -1113,18 +1147,64 @@ class _UserBubble extends StatelessWidget {
 class _AssistantText extends StatelessWidget {
   final ChatMessage message;
   final ValueNotifier<String>? streamingNotifier;
+  final ValueNotifier<String?>? toolStatusNotifier;
   final bool isLast;
-  const _AssistantText({required this.message, this.streamingNotifier, this.isLast = false});
+  const _AssistantText({
+    required this.message,
+    this.streamingNotifier,
+    this.toolStatusNotifier,
+    this.isLast = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     if (message.isStreaming && streamingNotifier != null) {
       return ValueListenableBuilder<String>(
         valueListenable: streamingNotifier!,
-        builder: (_, content, __) => _buildContent(context, content, isStreaming: true),
+        builder: (_, content, __) {
+          // During tool execution content is cleared — show tool status instead
+          if (content.isEmpty && toolStatusNotifier != null) {
+            return ValueListenableBuilder<String?>(
+              valueListenable: toolStatusNotifier!,
+              builder: (_, status, __) => status != null
+                  ? _buildToolStatus(context, status)
+                  : _buildContent(context, content, isStreaming: true),
+            );
+          }
+          return _buildContent(context, content, isStreaming: true);
+        },
       );
     }
     return _buildContent(context, message.content, isStreaming: message.isStreaming);
+  }
+
+  Widget _buildToolStatus(BuildContext context, String status) {
+    final c = BudsColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 8, 24, 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.5,
+              color: BudsColors.primaryMuted,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            status,
+            style: GoogleFonts.poppins(
+              color: c.textMuted,
+              fontSize: 13,
+              fontStyle: FontStyle.italic,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   // Pre-process LaTeX math delimiters into tagged markdown constructs so the
@@ -1159,8 +1239,9 @@ class _AssistantText extends StatelessWidget {
     if (content.isEmpty && !isStreaming) return const SizedBox.shrink();
     final c = BudsColors.of(context);
     final showDots = content.isEmpty && isStreaming;
+    final fontSize = context.select<SettingsState, double>((s) => s.fontSize);
 
-    final baseText = GoogleFonts.poppins(color: c.textPrimary, fontSize: 15, height: 1.7);
+    final baseText = GoogleFonts.poppins(color: c.textPrimary, fontSize: fontSize, height: 1.7);
     final sheet = MarkdownStyleSheet(
       p: baseText,
       strong: baseText.copyWith(fontWeight: FontWeight.w700),
@@ -1183,8 +1264,8 @@ class _AssistantText extends StatelessWidget {
       codeblockPadding: EdgeInsets.zero,
       // Blockquote — left rule in primary color, muted italic text
       blockquoteDecoration: BoxDecoration(
-        color: BudsColors.primary.withValues(alpha: 0.06),
-        border: Border(left: BorderSide(color: BudsColors.primary.withValues(alpha: 0.5), width: 3)),
+        color: c.surfaceHigh,
+        border: Border(left: BorderSide(color: BudsColors.primaryMuted, width: 3)),
         borderRadius: const BorderRadius.only(
           topRight: Radius.circular(4),
           bottomRight: Radius.circular(4),
@@ -1210,7 +1291,7 @@ class _AssistantText extends StatelessWidget {
         color: BudsColors.primary,
         fontSize: 15,
         decoration: TextDecoration.underline,
-        decorationColor: BudsColors.primary.withValues(alpha: 0.5),
+        decorationColor: BudsColors.primaryMuted,
       ),
       horizontalRuleDecoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: c.border, width: 1)),
@@ -1414,7 +1495,7 @@ class _TtsSpeakerState extends State<_TtsSpeaker> {
           padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
             color: _speaking
-                ? BudsColors.primary.withValues(alpha: 0.1)
+                ? c.surfaceHigh
                 : c.surfaceHigh,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
@@ -1602,12 +1683,12 @@ class _CodeBlockState extends State<_CodeBlock> {
                     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                     decoration: BoxDecoration(
                       color: _copied
-                          ? BudsColors.success.withValues(alpha: 0.10)
+                          ? c.surfaceHigh
                           : c.surface,
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(
                         color: _copied
-                            ? BudsColors.success.withValues(alpha: 0.35)
+                            ? BudsColors.primary
                             : c.border,
                       ),
                     ),
@@ -1716,7 +1797,7 @@ class _AttachmentChip extends StatelessWidget {
         width: 48,
         height: 48,
         decoration: BoxDecoration(
-          color: BudsColors.primary.withValues(alpha: 0.1),
+          color: c.surfaceHigh,
           borderRadius: BorderRadius.circular(8),
         ),
         child: const Icon(Icons.insert_drive_file_outlined,

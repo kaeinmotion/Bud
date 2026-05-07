@@ -65,7 +65,7 @@ class _GradientScaffoldState extends State<GradientScaffold>
     final c = BudsColors.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: c.background,
+      backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
       appBar: widget.appBar,
       drawer: widget.drawer,
@@ -73,6 +73,8 @@ class _GradientScaffoldState extends State<GradientScaffold>
       floatingActionButtonLocation: widget.floatingActionButtonLocation,
       body: Stack(
         children: [
+          // Solid base so screens that clip gradient still have a background.
+          Positioned.fill(child: ColoredBox(color: c.background)),
           AnimatedOpacity(
             opacity: widget.gradientOpacity,
             duration: const Duration(milliseconds: 600),

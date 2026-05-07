@@ -25,10 +25,27 @@ import 'chat_screen.dart';
 
 enum _ModelFilter { huggingFace, downloaded }
 
+enum _CategoryFilter { all, chat, code }
+
 // Extract the real HuggingFace author from a repo ID like "author/model-name".
 String _hfAuthor(String hfRepoId) {
   final parts = hfRepoId.split('/');
   return parts.length > 1 ? parts.first : 'HuggingFace';
+}
+
+_CategoryFilter _categoryOf(CuratedModel m) {
+  final name = m.name.toLowerCase();
+  final tag = m.tagline.toLowerCase();
+  if (tag.contains('code') || tag.contains('vision') || name.contains('phi') || name.contains('vlm')) {
+    return _CategoryFilter.code;
+  }
+  return _CategoryFilter.chat;
+}
+
+String _sizeLabel(int bytes) {
+  if (bytes <= 1073741824) return 'Compact · ≤1 GB';
+  if (bytes <= 2147483648) return 'Medium · 1–2 GB';
+  return 'Large · 2+ GB';
 }
 
 class _CuratedCardState {
@@ -81,6 +98,7 @@ class ModelsScreen extends StatefulWidget {
 
 class _ModelsScreenState extends State<ModelsScreen> {
   _ModelFilter _filter = _ModelFilter.huggingFace;
+  _CategoryFilter _category = _CategoryFilter.all;
   bool _groupByType = false;
   bool _fabOpen = false;
 
@@ -94,7 +112,7 @@ class _ModelsScreenState extends State<ModelsScreen> {
           // Main content
           _filter == _ModelFilter.downloaded
               ? _DownloadedList(groupByType: _groupByType)
-              : _CuratedList(groupByType: _groupByType),
+              : _CuratedList(groupByType: _groupByType, category: _category),
 
           // Blur overlay — always in tree so FAB key is stable; hidden when closed
           IgnorePointer(
@@ -176,9 +194,10 @@ class _ModelsScreenState extends State<ModelsScreen> {
               borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
             ),
             padding: EdgeInsets.fromLTRB(
-                20, 0, 20, MediaQuery.of(ctx).padding.bottom + 20),
+                20, 0, 20, MediaQuery.of(ctx).padding.bottom + 24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Center(
                   child: Padding(
@@ -191,38 +210,87 @@ class _ModelsScreenState extends State<ModelsScreen> {
                     ),
                   ),
                 ),
-                Row(
+                // Source
+                Text('Source',
+                    style: GoogleFonts.poppins(
+                        color: c.textMuted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.8)),
+                const SizedBox(height: 10),
+                Column(
                   children: [
-                    Text('View',
-                        style: GoogleFonts.poppins(
-                            color: c.textPrimary,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700)),
-                    const Spacer(),
-                    GestureDetector(
-                      onTap: () => Navigator.pop(ctx),
-                      child: Text('Done',
-                          style: GoogleFonts.poppins(
-                              color: BudsColors.primary,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600)),
+                    _FilterChip(
+                      label: 'Browse',
+                      icon: HugeIcons.strokeRoundedSearch01,
+                      selected: _filter == _ModelFilter.huggingFace,
+                      onTap: () {
+                        setLocal(() {});
+                        setState(() => _filter = _ModelFilter.huggingFace);
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    _FilterChip(
+                      label: 'Downloaded',
+                      icon: HugeIcons.strokeRoundedHardDrive,
+                      selected: _filter == _ModelFilter.downloaded,
+                      onTap: () {
+                        setLocal(() {});
+                        setState(() => _filter = _ModelFilter.downloaded);
+                      },
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    _viewChip(ctx, setLocal, c,
-                        label: 'HuggingFace',
-                        icon: HugeIcons.strokeRoundedCloud,
-                        value: _ModelFilter.huggingFace),
-                    const SizedBox(width: 8),
-                    _viewChip(ctx, setLocal, c,
-                        label: 'Downloaded',
-                        icon: HugeIcons.strokeRoundedHardDrive,
-                        value: _ModelFilter.downloaded),
-                  ],
-                ),
+                if (_filter == _ModelFilter.huggingFace) ...[
+                  const SizedBox(height: 18),
+                  Text('Category',
+                      style: GoogleFonts.poppins(
+                          color: c.textMuted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.8)),
+                  const SizedBox(height: 10),
+                  Column(
+                    children: [
+                      _FilterChip(
+                        label: 'All',
+                        icon: HugeIcons.strokeRoundedGridView,
+                        selected: _category == _CategoryFilter.all,
+                        onTap: () {
+                          setLocal(() {});
+                          setState(() => _category = _CategoryFilter.all);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      _FilterChip(
+                        label: 'Chat',
+                        icon: HugeIcons.strokeRoundedMessage01,
+                        selected: _category == _CategoryFilter.chat,
+                        onTap: () {
+                          setLocal(() {});
+                          setState(() => _category = _CategoryFilter.chat);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      _FilterChip(
+                        label: 'Code',
+                        icon: HugeIcons.strokeRoundedCode,
+                        selected: _category == _CategoryFilter.code,
+                        onTap: () {
+                          setLocal(() {});
+                          setState(() => _category = _CategoryFilter.code);
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 18),
+                Text('View',
+                    style: GoogleFonts.poppins(
+                        color: c.textMuted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.8)),
                 const SizedBox(height: 10),
                 GestureDetector(
                   onTap: () {
@@ -245,7 +313,7 @@ class _ModelsScreenState extends State<ModelsScreen> {
                         ),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: Text('Group by provider',
+                          child: Text('Group by size',
                               style: GoogleFonts.poppins(
                                   color: c.textPrimary,
                                   fontSize: 13,
@@ -269,57 +337,54 @@ class _ModelsScreenState extends State<ModelsScreen> {
       ),
     );
   }
+}
 
-  Widget _viewChip(
-    BuildContext ctx,
-    StateSetter setLocal,
-    BudsColors c, {
-    required String label,
-    required _ModelFilter value,
-    String? logoAsset,
-    List<List<dynamic>>? icon,
-  }) {
-    final selected = _filter == value;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () {
-          setLocal(() {});
-          setState(() => _filter = value);
-          Navigator.pop(ctx);
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: selected ? BudsColors.primary : c.surfaceHigh,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: selected ? BudsColors.primary : c.border,
-              width: 1,
+// ── Filter chip ────────────────────────────────────────────────────────────────
+
+class _FilterChip extends StatelessWidget {
+  final String label;
+  final List<List<dynamic>> icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _FilterChip({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+        decoration: BoxDecoration(
+          color: selected ? BudsColors.primary : c.surfaceHigh,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? BudsColors.primary : c.border,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            HugeIcon(
+              icon: icon,
+              color: selected ? Colors.white : c.textMuted,
+              size: 18,
             ),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              if (logoAsset != null)
-                SvgPicture.asset(logoAsset, width: 16, height: 16,
-                    colorFilter: selected
-                        ? const ColorFilter.mode(Colors.white, BlendMode.srcIn)
-                        : null)
-              else
-                HugeIcon(
-                  icon: icon!,
-                  color: selected ? Colors.white : c.textMuted,
-                  size: 16,
-                ),
-              const SizedBox(width: 7),
-              Text(label,
-                  style: GoogleFonts.poppins(
-                      color: selected ? Colors.white : c.textPrimary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600)),
-            ],
-          ),
+            const SizedBox(width: 7),
+            Text(label,
+                style: GoogleFonts.poppins(
+                    color: selected ? Colors.white : c.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600)),
+          ],
         ),
       ),
     );
@@ -330,7 +395,8 @@ class _ModelsScreenState extends State<ModelsScreen> {
 
 class _CuratedList extends StatelessWidget {
   final bool groupByType;
-  const _CuratedList({required this.groupByType});
+  final _CategoryFilter category;
+  const _CuratedList({required this.groupByType, required this.category});
 
   @override
   Widget build(BuildContext context) {
@@ -340,21 +406,25 @@ class _CuratedList extends StatelessWidget {
 
     final state = context.read<ModelsState>();
 
+    final filtered = category == _CategoryFilter.all
+        ? curatedModels
+        : curatedModels.where((m) => _categoryOf(m) == category).toList();
+
     if (!groupByType) {
       return RefreshIndicator(
         onRefresh: state.refresh,
         child: ListView.builder(
           padding: topPadding,
-          itemCount: curatedModels.length,
-          itemBuilder: (_, i) => _ModelCard(model: curatedModels[i]),
+          itemCount: filtered.length,
+          itemBuilder: (_, i) => _ModelCard(model: filtered[i]),
         ),
       );
     }
 
     final groups = <String, List<CuratedModel>>{};
-    for (final model in curatedModels) {
-      final provider = _hfAuthor(model.hfRepoId);
-      groups.putIfAbsent(provider, () => []).add(model);
+    for (final model in filtered) {
+      final label = _sizeLabel(model.approxSizeBytes);
+      groups.putIfAbsent(label, () => []).add(model);
     }
 
     final items = <Widget>[];
@@ -397,7 +467,6 @@ class _ModelCardState extends State<_ModelCard> {
   @override
   Widget build(BuildContext context) {
     final c = BudsColors.of(context);
-    final author = _hfAuthor(widget.model.hfRepoId);
     return RepaintBoundary(
       child: Selector<ModelsState, _CuratedCardState>(
         selector: (_, s) {
@@ -418,6 +487,7 @@ class _ModelCardState extends State<_ModelCard> {
           );
         },
         builder: (context, data, __) {
+          final author = _hfAuthor(widget.model.hfRepoId);
           return GestureDetector(
             onTap: () => _showDetails(context),
             child: FloatingCard(
@@ -428,12 +498,9 @@ class _ModelCardState extends State<_ModelCard> {
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      _HfAvatar(
-                        author: widget.model.hfRepoId.split('/').first,
-                        size: 38,
-                      ),
+                      _HfAvatar(author: widget.model.hfRepoId.split('/').first, size: 38),
                       const SizedBox(width: 12),
-                      // Name + tagline
+                      // Name + author
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -784,10 +851,19 @@ class _DownloadedList extends StatelessWidget {
 
         final groups = <String, List<LocalModel>>{};
         for (final model in state.localModels) {
-          final provider = model.modelId.startsWith('local/')
-              ? 'Local'
-              : _hfAuthor(model.modelId);
-          groups.putIfAbsent(provider, () => []).add(model);
+          String groupKey;
+          if (model.modelId.startsWith('local/')) {
+            groupKey = 'Local';
+          } else {
+            final curated = curatedModels.cast<CuratedModel?>().firstWhere(
+              (m) => m?.hfRepoId == model.modelId,
+              orElse: () => null,
+            );
+            groupKey = curated != null
+                ? _sizeLabel(curated.approxSizeBytes)
+                : 'Other';
+          }
+          groups.putIfAbsent(groupKey, () => []).add(model);
         }
 
         final items = <Widget>[];
@@ -818,13 +894,11 @@ class _DownloadedModelCard extends StatelessWidget {
           (m) => m?.hfRepoId == model.modelId,
           orElse: () => null,
         );
-    final authorName = model.modelId.startsWith('local/')
-        ? null
-        : _hfAuthor(model.modelId);
 
     return Selector<ModelsState, bool>(
       selector: (_, s) => s.loadedPath == model.localPath,
       builder: (context, isActive, __) {
+        final authorName = model.modelId.startsWith('local/') ? null : _hfAuthor(model.modelId);
         return FloatingCard(
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
           child: Column(
@@ -833,12 +907,7 @@ class _DownloadedModelCard extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  _HfAvatar(
-                    author: model.modelId.startsWith('local/')
-                        ? ''
-                        : model.modelId.split('/').first,
-                    size: 38,
-                  ),
+                  _HfAvatar(author: model.modelId.startsWith('local/') ? '' : model.modelId.split('/').first, size: 38),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -1085,6 +1154,7 @@ class _HfAvatar extends StatelessWidget {
         ),
       );
 }
+
 
 // ── Curated details sheet ──────────────────────────────────────────────────────
 
@@ -1396,7 +1466,7 @@ class _HfDetailsSheetState extends State<_HfDetailsSheet> {
                       Text(ownerName,
                           style: GoogleFonts.poppins(
                               color: c.textMuted,
-                              fontSize: 11,
+                              fontSize: 12,
                               fontWeight: FontWeight.w500)),
                   ],
                 ),
@@ -1486,7 +1556,7 @@ class _HfDetailsSheetState extends State<_HfDetailsSheet> {
                                     horizontal: 8, vertical: 2),
                                 decoration: BoxDecoration(
                                   color:
-                                      BudsColors.primary.withValues(alpha: 0.1),
+                                      c.surfaceHigh,
                                   borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: Text(t,
@@ -1927,9 +1997,9 @@ class _FabItemState extends State<_FabItem>
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               decoration: BoxDecoration(
-                color: c.surfaceHigh.withValues(alpha: 0.92),
+                color: c.surfaceHigh,
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: c.border.withValues(alpha: 0.7), width: 1),
+                border: Border.all(color: c.border, width: 1),
                 boxShadow: [
                   BoxShadow(
                     color: Colors.black.withValues(alpha: 0.28),
@@ -2267,18 +2337,6 @@ class _HfResultCard extends StatelessWidget {
                       ),
                       Row(
                         children: [
-                          if (ownerName.isNotEmpty) ...[
-                            Text(
-                              ownerName,
-                              style: GoogleFonts.poppins(
-                                color: c.textMuted,
-                                fontSize: 10,
-                              ),
-                            ),
-                            Text(' · ',
-                                style: GoogleFonts.poppins(
-                                    color: c.textMuted, fontSize: 10)),
-                          ],
                           HugeIcon(
                               icon: HugeIcons.strokeRoundedDownload01,
                               color: c.textMuted,

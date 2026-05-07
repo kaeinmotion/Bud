@@ -1,0 +1,3 @@
+const kSupabaseUrl = 'https://cvjjmfqgpnsshcekffmm.supabase.co';
+const kSupabaseAnonKey =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImN2amptZnFncG5zc2hjZWtmZm1tIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzc0NzIyODcsImV4cCI6MjA5MzA0ODI4N30.VPLfci2OxCHynC862-IVm6NlR-cBdVB3M8ZjMAPWRHU';

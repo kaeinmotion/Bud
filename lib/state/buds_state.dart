@@ -1,79 +1,111 @@
-import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../app/bud_catalog.dart';
 import '../models/bud_persona.dart';
-import '../services/bud_storage.dart';
+import '../services/bud_repository.dart';
 
 class BudsState extends ChangeNotifier {
-  List<String> _installedIds = [];
+  List<BudPersona> _catalog = [];
+  Map<String, BudPersona> _installed = {};
   String? _activeBudId;
+  bool _isLoadingCatalog = false;
 
-  List<BudPersona> get installed =>
-      budCatalog.where((b) => _installedIds.contains(b.id)).toList();
+  bool get isLoadingCatalog => _isLoadingCatalog;
+  List<BudPersona> get installed => _installed.values.toList();
 
   BudPersona? get activeBud =>
-      _activeBudId == null ? null : BudPersona.fromId(_activeBudId!, budCatalog);
+      _activeBudId == null ? null : _installed[_activeBudId];
 
-  bool isInstalled(String id) => _installedIds.contains(id);
+  /// The Bud is always available in the catalog regardless of network state.
+  List<BudPersona> get catalog => [
+        theBud,
+        ..._catalog.where((b) => b.id != theBud.id),
+      ];
+
+  /// True when the catalog is populated from installed buds (offline fallback)
+  /// rather than from a live Supabase fetch.
+  bool get isOfflineCatalog =>
+      _catalog.isEmpty || _catalog.every((b) => _installed.containsKey(b.id));
+
+  bool isInstalled(String id) => _installed.containsKey(id);
   bool isActive(String id) => _activeBudId == id;
 
+  // ── Startup ──────────────────────────────────────────────────────────────────
+
   Future<void> load() async {
-    try {
-      final file = await _file();
-      if (await file.exists()) {
-        final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-        _installedIds = List<String>.from(json['installed'] as List? ?? []);
-        _activeBudId = json['activeBudId'] as String?;
-      } else {
-        // Migrate from SharedPreferences if present.
-        final prefs = await SharedPreferences.getInstance();
-        _installedIds = prefs.getStringList('bud_installed_ids') ?? [];
-        _activeBudId = prefs.getString('bud_active_bud_id');
-      }
-    } catch (_) {}
+    // Installed buds and active selection from disk — instant, always available.
+    _installed = await BudRepository.loadInstalledBuds();
+    _activeBudId = await BudRepository.getActiveBudId();
+
+    // Catalog: try Supabase, fall back to in-memory hard-coded list.
+    // Nothing is written to disk here — catalog is ephemeral.
+    _isLoadingCatalog = true;
+    notifyListeners();
+
+    final live = await BudRepository.fetchCatalog();
+    if (live != null) {
+      _catalog = live;
+    } else {
+      // Offline: expose installed buds through the catalog so they remain visible
+      _catalog = _installed.values.toList();
+    }
+
+    await BudRepository.migrateIfNeeded(_installed.values.toList());
+    _installed = await BudRepository.loadInstalledBuds();
+
+    _isLoadingCatalog = false;
     notifyListeners();
   }
 
+  // ── Install / uninstall (explicit user action — writes to disk) ──────────────
+
   Future<void> install(String id) async {
-    if (_installedIds.contains(id)) return;
-    _installedIds.add(id);
-    await _save();
+    if (_installed.containsKey(id)) return;
+    final bud = _catalog.where((b) => b.id == id).firstOrNull;
+    if (bud == null) return;
+    _installed[id] = bud;
+    await BudRepository.installBud(bud);
     notifyListeners();
   }
 
   Future<void> uninstall(String id) async {
-    _installedIds.remove(id);
-    if (_activeBudId == id) _activeBudId = null;
-    await _save();
+    _installed.remove(id);
+    if (_activeBudId == id) {
+      _activeBudId = null;
+      await BudRepository.setActiveBudId(null);
+    }
+    await BudRepository.uninstallBud(id);
     notifyListeners();
   }
 
+  // ── Create + publish to marketplace ─────────────────────────────────────────
+
+  Future<void> createAndPublish(BudPersona bud) async {
+    _installed[bud.id] = bud;
+    if (_catalog.isNotEmpty) _catalog = [..._catalog, bud];
+    await BudRepository.installBud(bud);
+    await setActive(bud.id);
+    notifyListeners();
+    await BudRepository.publishBud(bud);
+  }
+
+  // ── Active selection ─────────────────────────────────────────────────────────
+
   Future<void> setActive(String? id) async {
     _activeBudId = id;
-    await _save();
+    await BudRepository.setActiveBudId(id);
     notifyListeners();
   }
 
   Future<void> toggleActive(String id) async {
-    _activeBudId = _activeBudId == id ? null : id;
-    await _save();
+    await setActive(_activeBudId == id ? null : id);
+  }
+
+  // ── Edit ─────────────────────────────────────────────────────────────────────
+
+  Future<void> updateBud(BudPersona bud) async {
+    _installed[bud.id] = bud;
+    _catalog = _catalog.map((b) => b.id == bud.id ? bud : b).toList();
+    await BudRepository.installBud(bud);
     notifyListeners();
-  }
-
-  Future<File> _file() async {
-    final dir = await BudStorage.budDir;
-    return File('${dir.path}/buds.json');
-  }
-
-  Future<void> _save() async {
-    try {
-      final file = await _file();
-      await file.writeAsString(jsonEncode({
-        'installed': _installedIds,
-        'activeBudId': _activeBudId,
-      }));
-    } catch (_) {}
   }
 }
