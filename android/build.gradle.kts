@@ -19,11 +19,9 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 subprojects {
-    afterEvaluate {
-        if (plugins.hasPlugin("com.android.library")) {
-            extensions.findByType<com.android.build.gradle.LibraryExtension>()?.apply {
-                if (namespace == null) namespace = group.toString()
-            }
+    plugins.withId("com.android.library") {
+        extensions.configure<com.android.build.gradle.LibraryExtension> {
+            if (namespace == null) namespace = group.toString()
         }
     }
 }
