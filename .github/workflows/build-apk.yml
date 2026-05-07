@@ -25,7 +25,7 @@ jobs:
           cache: true
 
       - name: Install Android NDK and CMake
-        run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "ndk;25.2.9519653" "cmake;3.22.1"
+        run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "ndk;25.2.9519653" "cmake;3.18.1" "cmake;3.22.1"
 
       - name: Get dependencies
         run: flutter pub get
