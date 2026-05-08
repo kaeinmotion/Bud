@@ -16,6 +16,8 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:provider/provider.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:cunning_document_scanner/cunning_document_scanner.dart';
 import '../app/colors.dart';
 import '../models/attachment.dart';
 import '../services/attachment_service.dart';
@@ -23,6 +25,7 @@ import '../state/chat_state.dart';
 import '../state/models_state.dart';
 import '../state/settings_state.dart';
 import '../widgets/app_drawer.dart';
+import '../widgets/bud_toast.dart';
 import '../widgets/gradient_scaffold.dart';
 import 'models_screen.dart';
 
@@ -143,21 +146,44 @@ class _ChatScreenState extends State<ChatScreen> {
 
   AppBar _buildAppBar(BuildContext context) {
     final showMem = context.select<SettingsState, bool>((s) => s.displayMemoryUsage);
+    final modelLoaded = context.select<ModelsState, bool>((m) => m.loadedPath != null);
+    final hasMessages = context.select<ChatState, bool>((c) => c.messages.isNotEmpty);
 
     return AppBar(
       leading: Builder(
-        builder: (ctx) => IconButton(
-          icon: HugeIcon(
-            icon: HugeIcons.strokeRoundedMenu01,
-            color: BudsColors.of(context).textPrimary,
-            size: 24,
-          ),
-          onPressed: () => Scaffold.of(ctx).openDrawer(),
+        builder: (ctx) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              icon: HugeIcon(
+                icon: HugeIcons.strokeRoundedMenu01,
+                color: BudsColors.of(context).textPrimary,
+                size: 24,
+              ),
+              onPressed: () => Scaffold.of(ctx).openDrawer(),
+            ),
+            if (modelLoaded) const _InferenceChip(),
+          ],
         ),
       ),
+      leadingWidth: modelLoaded ? 140 : 56,
       title: showMem ? _MemoryLabel() : null,
       actions: [
+        if (hasMessages)
+          IconButton(
+            padding: EdgeInsets.zero,
+            visualDensity: VisualDensity.compact,
+            icon: HugeIcon(
+              icon: HugeIcons.strokeRoundedShare01,
+              color: BudsColors.of(context).textPrimary,
+              size: 24,
+            ),
+            tooltip: 'Export',
+            onPressed: () => _exportChat(context),
+          ),
         IconButton(
+          padding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
           icon: HugeIcon(
             icon: HugeIcons.strokeRoundedCommentAdd01,
             color: BudsColors.of(context).textPrimary,
@@ -169,6 +195,17 @@ class _ChatScreenState extends State<ChatScreen> {
         const SizedBox(width: 8),
       ],
     );
+  }
+
+  void _exportChat(BuildContext context) {
+    final messages = context.read<ChatState>().messages;
+    final buf = StringBuffer();
+    for (final msg in messages) {
+      final label = msg.role == MessageRole.user ? 'You' : 'Bud';
+      buf.writeln('$label: ${msg.content}');
+      buf.writeln();
+    }
+    Share.share(buf.toString().trim());
   }
 
   Widget _body(BuildContext context) {
@@ -274,6 +311,126 @@ class _MemoryLabelState extends State<_MemoryLabel> {
         color: BudsColors.of(context).textMuted,
         fontSize: 12,
         fontWeight: FontWeight.w500,
+      ),
+    );
+  }
+}
+
+// ── Inference chip ─────────────────────────────────────────────────────────────
+
+class _InferenceChip extends StatelessWidget {
+  const _InferenceChip();
+
+  @override
+  Widget build(BuildContext context) {
+    final backend = context.select<SettingsState, String>((s) => s.computeBackend);
+    final tps = context.select<ChatState, double>((c) => c.tokensPerSec);
+    final isGenerating = context.select<ChatState, bool>((c) => c.isGenerating);
+
+    final isGpu = backend == 'metal';
+    final label = isGpu ? 'Metal' : 'CPU';
+    final chipColor = isGpu ? BudsColors.primary : const Color(0xFF6B5BE6);
+
+    return GestureDetector(
+      onTap: () => _showInfoDrawer(context),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: chipColor,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Text(
+          (tps > 0 && !isGenerating)
+              ? '$label ${tps.toInt()}t/s'
+              : label,
+          style: GoogleFonts.poppins(
+            color: Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showInfoDrawer(BuildContext context) {
+    final settings = context.read<SettingsState>();
+    final models = context.read<ModelsState>();
+    final chat = context.read<ChatState>();
+
+    final backend = settings.computeBackend;
+    final isGpu = backend == 'metal';
+    final modelName = models.loadedPath?.split('/').last ?? 'None';
+    final tps = chat.tokensPerSec;
+
+    final c = BudsColors.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36, height: 4,
+                    margin: const EdgeInsets.only(bottom: 20),
+                    decoration: BoxDecoration(
+                      color: c.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Text(
+                  'Inference',
+                  style: GoogleFonts.poppins(
+                    color: c.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                _InfoRow(label: 'Backend', value: isGpu ? 'Metal GPU' : 'CPU'),
+                _InfoRow(label: 'Model', value: modelName.replaceAll('.gguf', '')),
+                _InfoRow(label: 'Context', value: '${settings.contextSize} tokens'),
+                _InfoRow(label: 'GPU layers', value: isGpu ? settings.gpuLayers.toInt().toString() : 'off'),
+                _InfoRow(label: 'KV cache', value: settings.keyCacheType),
+                if (tps > 0)
+                  _InfoRow(label: 'Speed', value: '${tps.toStringAsFixed(1)} t/s'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  final String label;
+  final String value;
+  const _InfoRow({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = BudsColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: GoogleFonts.poppins(color: c.textMuted, fontSize: 13)),
+          Text(value, style: GoogleFonts.poppins(
+            color: c.textPrimary, fontSize: 13, fontWeight: FontWeight.w600)),
+        ],
       ),
     );
   }
@@ -569,11 +726,7 @@ class _InputBarState extends State<_InputBar> {
       await chat.audioClassifierService!.startRecording();
       if (mounted) setState(() => _classifying = true);
     } on Exception catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString()), backgroundColor: BudsColors.error),
-        );
-      }
+      if (mounted) BudToast.show(context, e.toString(), isError: true);
     }
   }
 
@@ -584,11 +737,7 @@ class _InputBarState extends State<_InputBar> {
       final results = await chat.audioClassifierService!.stopAndClassify(topK: 5);
       chat.addClassificationResult(results, source: 'Microphone recording');
     } on Exception catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString()), backgroundColor: BudsColors.error),
-        );
-      }
+      if (mounted) BudToast.show(context, e.toString(), isError: true);
     }
   }
 
@@ -605,11 +754,7 @@ class _InputBarState extends State<_InputBar> {
       final results = await chat.audioClassifierService!.classifyFile(path, topK: 5);
       if (mounted) chat.addClassificationResult(results, source: path);
     } on Exception catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString()), backgroundColor: BudsColors.error),
-        );
-      }
+      if (mounted) BudToast.show(context, e.toString(), isError: true);
     }
   }
 
@@ -843,6 +988,31 @@ class _InputBarState extends State<_InputBar> {
                         Navigator.pop(context);
                         final a = await AttachmentService.pickDocument();
                         if (a != null && mounted) widget.onAttachmentChanged(a);
+                      },
+                    ),
+                    _AttachmentGridOption(
+                      icon: HugeIcons.strokeRoundedScan,
+                      label: 'Scan',
+                      onTap: () async {
+                        Navigator.pop(context);
+                        await Future<void>.delayed(const Duration(milliseconds: 400));
+                        final paths = await CunningDocumentScanner.getPictures(
+                          noOfPages: 1,
+                          isGalleryImportAllowed: false,
+                        );
+                        if (paths == null || paths.isEmpty || !mounted) return;
+                        final path = paths.first;
+                        final bytes = await File(path).readAsBytes();
+                        final text = await AttachmentService.ocrImage(path);
+                        final a = Attachment(
+                          kind: AttachmentKind.image,
+                          fileName: 'scan.jpg',
+                          filePath: path,
+                          imageBytes: bytes,
+                          extractedText: text,
+                          fileSize: bytes.length,
+                        );
+                        if (mounted) widget.onAttachmentChanged(a);
                       },
                     ),
                   ],
@@ -1386,11 +1556,7 @@ class _AssistantText extends StatelessWidget {
                     tooltip: 'Copy',
                     onTap: () async {
                       await Clipboard.setData(ClipboardData(text: content));
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Copied'), duration: Duration(seconds: 1)),
-                        );
-                      }
+                      if (context.mounted) BudToast.show(context, 'Copied');
                     },
                   ),
                   const SizedBox(width: 8),

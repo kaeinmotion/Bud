@@ -14,8 +14,10 @@ import '../services/conversation_store.dart';
 import '../state/chat_state.dart';
 import '../state/settings_state.dart';
 import '../widgets/app_drawer.dart';
+import '../widgets/bud_toast.dart';
 import '../widgets/floating_card.dart';
 import '../widgets/gradient_scaffold.dart';
+import 'app_info_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -44,11 +46,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final n = int.tryParse(_contextCtrl.text);
     if (n != null && n > 0) s.set((x) => x.contextSize = n);
     await s.save();
-    if (ctx.mounted) {
-      ScaffoldMessenger.of(ctx).showSnackBar(
-        const SnackBar(content: Text('Settings saved')),
-      );
-    }
+    if (ctx.mounted) BudToast.show(ctx, 'Settings saved');
   }
 
   @override
@@ -604,6 +602,23 @@ class _AppSettingsSection extends StatelessWidget {
             value: s.autoClearChat,
             onChanged: (v) => s.set((x) => x.autoClearChat = v),
           ),
+          Divider(height: 1, color: c.border),
+          InkWell(
+            onTap: () => AppInfoScreen.showTerms(context),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(
+                children: [
+                  Expanded(child: _label(context, 'Terms of Use')),
+                  HugeIcon(
+                    icon: HugeIcons.strokeRoundedArrowRight01,
+                    color: c.textMuted,
+                    size: 16,
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -822,7 +837,7 @@ class _GenerationSection extends StatelessWidget {
             onChanged: (v) => s.set((x) => x.defaultMinP = v),
           ),
           const SizedBox(height: 4),
-          _sublabel(context, 'Per-bud values take priority'),
+          _sublabel(context, 'Active bud overrides these values'),
         ],
       ),
     );
@@ -938,11 +953,7 @@ class _CacheSection extends StatelessWidget {
           label: const Text('Clear Shortcuts Cache'),
           onPressed: () async {
             await context.read<SettingsState>().clearCache();
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Cache cleared')),
-              );
-            }
+            if (context.mounted) BudToast.show(context, 'Cache cleared');
           },
         ),
       ),
@@ -992,11 +1003,7 @@ class _ExportSection extends StatelessWidget {
     }
 
     if (allConversations.isEmpty) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No chats to export')),
-        );
-      }
+      if (context.mounted) BudToast.show(context, 'No chats to export');
       return;
     }
 
@@ -1137,11 +1144,7 @@ class _DangerZoneSection extends StatelessWidget {
               onPressed: () async {
                 await s.resetToOptimal();
                 contextCtrl.text = s.contextSize.toString();
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Reset to device-optimal settings')),
-                  );
-                }
+                if (context.mounted) BudToast.show(context, 'Reset to optimal');
               },
             ),
           ),
@@ -1162,42 +1165,70 @@ class _DangerZoneSection extends StatelessWidget {
   }
 
   Future<void> _confirmResetAll(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
+    final c = BudsColors.of(context);
+    final confirmed = await showModalBottomSheet<bool>(
       context: context,
-      builder: (_) => AlertDialog(
-        title: Text('Reset Everything?',
-            style: GoogleFonts.poppins(fontWeight: FontWeight.w600)),
-        content: Text(
-          'This will permanently delete all downloaded models, chat history, and settings. The app will restart with factory defaults.\n\nThis cannot be undone.',
-          style: GoogleFonts.poppins(fontSize: 14, height: 1.6),
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text('Cancel', style: GoogleFonts.poppins()),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36, height: 4,
+                    margin: const EdgeInsets.only(bottom: 20),
+                    decoration: BoxDecoration(color: c.border, borderRadius: BorderRadius.circular(2)),
+                  ),
+                ),
+                Text('Reset Everything?',
+                    style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 17, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 12),
+                Text(
+                  'Deletes all models, history, and settings. Cannot be undone.',
+                  style: GoogleFonts.poppins(color: c.textMuted, fontSize: 13, height: 1.5),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: Text('Cancel', style: GoogleFonts.poppins()),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFF7B0000)),
+                        onPressed: () => Navigator.pop(context, true),
+                        child: Text('Delete All', style: GoogleFonts.poppins()),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF7B0000)),
-            onPressed: () => Navigator.pop(context, true),
-            child: Text('Delete Everything', style: GoogleFonts.poppins()),
-          ),
-        ],
+        ),
       ),
     );
     if (confirmed != true || !context.mounted) return;
 
-    // Stop any ongoing generation, then wipe all app data from disk.
     await context.read<ChatState>().stopGeneration().catchError((_) {});
     await s.resetAll();
 
     if (context.mounted) {
       contextCtrl.text = s.contextSize.toString();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('All data deleted. Restart the app to complete reset.'),
-          duration: Duration(seconds: 5),
-        ),
-      );
+      BudToast.show(context, 'All data deleted. Restart to complete.',
+          duration: const Duration(seconds: 4));
     }
   }
 }

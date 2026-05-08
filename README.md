@@ -1,98 +1,40 @@
-# Bud — Offline AI Chat
+# Bud — Offline AI
 
-A private, on-device AI assistant for iOS. No cloud, no subscriptions, no data leaving your phone.
+Private, on-device AI for iOS and Android. No cloud. No subscriptions. Nothing leaves your phone.
 
----
+## Install
 
-## Download
+| Platform | Download |
+|----------|----------|
+| iOS (IPA) | [Bud-v1.0.3.ipa](https://github.com/KlyneChrysler/bud-prod/releases/latest/download/Bud-v1.0.3.ipa) |
+| Android (APK) | [Bud-v1.0.3.apk](https://github.com/KlyneChrysler/bud-prod/releases/latest/download/Bud-v1.0.3.apk) |
 
-| Platform | Link |
-|----------|------|
-| iOS (IPA) | [Bud-v1.0.0.ipa](https://github.com/KlyneChrysler/Bud/releases/download/v1.0.0/Bud-v1.0.0.ipa) |
+**iOS:** Sideload with [AltStore](https://altstore.io) or [Sideloadly](https://sideloadly.io).  
+**Android:** Enable "Install from unknown sources" and open the APK.
 
-> **iOS installation:** Use [AltStore](https://altstore.io) or [Sideloadly](https://sideloadly.io) to sideload the IPA onto your device.
+## What it does
 
----
+- Runs GGUF models fully on-device via llama.cpp — no internet needed after download
+- 20+ AI personas across productivity, code, education, healthcare, and lifestyle
+- Built-in model browser — download any GGUF from Hugging Face directly in-app
+- Chat history stored locally (SQLite)
+- Metal GPU acceleration on iOS, voice mode, document scanning, audio classification
+- Device tools (calendar, contacts, reminders, web search) via The Bud persona
 
-## Features
+## Models
 
-- **Fully offline** — runs GGUF models on-device via llama.cpp. No internet required after setup.
-- **20+ AI personas** — chat with specialized buds across Productivity, Technical, Education, Lifestyle, and Healthcare categories.
-- **Model library** — browse and download models from Hugging Face directly in-app. Supports any GGUF file.
-- **No guardrails** — every bud gives direct, unrestricted answers.
-- **Chat history** — persistent conversations stored locally with SQLite.
-- **CoreML support** — native Apple Neural Engine acceleration for compatible models.
-- **The Bud** — a personal assistant with live device access: calendar, contacts, reminders, and web search.
-- **Dark/light mode** — adaptive UI with per-bud accent colors.
+8 curated models available in-app, from 500 MB to 2.2 GB. Any GGUF from Hugging Face also works — paste the repo ID or browse the built-in catalog.
 
----
-
-## Bud Personas
-
-| Category | Buds |
-|----------|------|
-| Productivity | Writer, Analyst, Business Advisor |
-| Technical | Code Buddy, DevOps Helper |
-| Education | Tutor, Math Wizard, Language Tutor |
-| Lifestyle | Chef, Fitness Coach, Wellness Guide, Travel Planner |
-| Healthcare | ICU Nurse, Pediatric Nurse, ER Nurse, Oncology Nurse, Mental Health Nurse, L&D Nurse, Surgical Nurse, Community Health Nurse |
-| Personal | The Bud (device-aware assistant) |
-
----
-
-## Supported Models
-
-Any GGUF model from Hugging Face. Recommended starting points:
-
-- **Llama-3.2-1B** — fast, runs on all devices (~800 MB)
-- **Llama-3.2-3B** — better quality, needs ~2 GB RAM
-- **Qwen2.5-7B** — high quality, needs ~5 GB RAM
-- **Phi-4-mini** — excellent reasoning at 3B size
-
-The app downloads the Q4_K_M quantization automatically when you tap a model.
-
----
-
-## Build from Source
-
-**Requirements:**
-- Flutter 3.x
-- Xcode 15+
-- iOS 16+ device or simulator
+## Build
 
 ```bash
-git clone https://github.com/KlyneChrysler/Bud.git
-cd Bud
+git clone https://github.com/KlyneChrysler/bud-prod.git
+cd bud-prod
 flutter pub get
 flutter run
 ```
 
-For a release build:
-
-```bash
-flutter build ios --release
-```
-
----
-
-## Architecture
-
-```
-lib/
-├── app/          # Constants, colors, bud catalog, Supabase config
-├── models/       # BudPersona, LocalModel, ChatMessage
-├── screens/      # ChatScreen, ModelsScreen, BudsScreen, SettingsScreen
-├── services/     # LlmService, CoreMLService, BudRepository, ModelDownloader
-├── state/        # ChatState, ModelsState, BudsState, SettingsState
-└── widgets/      # GradientScaffold, FloatingCard, shared components
-```
-
-- **Inference:** llama.cpp via `flutter_llama_cpp` (GGUF), CoreML via `swift_coreml_transformers`
-- **Storage:** SQLite for chat history, JSON for model metadata, SharedPreferences for settings
-- **Catalog:** Supabase for live bud catalog sync; local fallback when offline
-- **UI:** Flutter + Provider state management, Google Fonts (Poppins), HugeIcons
-
----
+Requires Flutter 3.x, Xcode 15+, iOS 13+.
 
 ## License
 

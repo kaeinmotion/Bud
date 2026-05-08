@@ -19,6 +19,7 @@ import '../services/remote_llm_service.dart';
 import '../state/models_state.dart';
 import '../state/settings_state.dart';
 import '../widgets/app_drawer.dart';
+import '../widgets/bud_toast.dart';
 import '../widgets/floating_card.dart';
 import '../widgets/gradient_scaffold.dart';
 import 'chat_screen.dart';
@@ -189,13 +190,17 @@ class _ModelsScreenState extends State<ModelsScreen> {
         builder: (ctx, setLocal) {
           final c = BudsColors.of(ctx);
           return Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.75,
+            ),
             decoration: BoxDecoration(
               color: c.surface,
               borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
             ),
             padding: EdgeInsets.fromLTRB(
                 20, 0, 20, MediaQuery.of(ctx).padding.bottom + 24),
-            child: Column(
+            child: SingleChildScrollView(
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -331,6 +336,7 @@ class _ModelsScreenState extends State<ModelsScreen> {
                   ),
                 ),
               ],
+            ),
             ),
           );
         },
@@ -498,7 +504,11 @@ class _ModelCardState extends State<_ModelCard> {
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      _HfAvatar(author: widget.model.hfRepoId.split('/').first, size: 38),
+                      HugeIcon(
+                        icon: widget.model.icon,
+                        color: Color(widget.model.iconColor),
+                        size: 38,
+                      ),
                       const SizedBox(width: 12),
                       // Name + author
                       Expanded(
@@ -659,12 +669,7 @@ class _ModelCardState extends State<_ModelCard> {
     final settings = context.read<SettingsState>();
     final success = await state.loadModel(local);
     if (!success && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(state.error ?? 'Failed to load'),
-          backgroundColor: BudsColors.error,
-        ),
-      );
+      BudToast.show(context, state.error ?? 'Failed to load', isError: true);
     } else if (success && context.mounted && settings.autoNavigateToChat) {
       Navigator.pushReplacement(
         context,
@@ -980,10 +985,7 @@ class _DownloadedModelCard extends StatelessWidget {
                         final success = await ms.loadModel(model);
                         if (!context.mounted) return;
                         if (!success) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                            content: Text(ms.error ?? 'Failed to load'),
-                            backgroundColor: BudsColors.error,
-                          ));
+                          BudToast.show(context, ms.error ?? 'Failed to load', isError: true);
                         } else if (nav) {
                           Navigator.pushReplacement(
                             context,
@@ -1225,7 +1227,11 @@ class _CuratedDetailsSheetState extends State<_CuratedDetailsSheet> {
           ),
           Row(
             children: [
-              _HfAvatar(author: author, size: 48),
+              HugeIcon(
+                icon: widget.model.icon,
+                color: Color(widget.model.iconColor),
+                size: 48,
+              ),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -1828,11 +1834,7 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
     }
 
     if (ext != 'gguf') {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Unsupported file. Pick a .gguf or a .zip containing an .mlpackage.')),
-        );
-      }
+      if (context.mounted) BudToast.show(context, 'Unsupported file');
       return;
     }
 
@@ -1886,9 +1888,7 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
       Navigator.of(context, rootNavigator: true).pop();
 
       if (mlpackageName == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No .mlpackage found inside the zip.')),
-        );
+        BudToast.show(context, 'No .mlpackage in zip');
         return;
       }
 
@@ -1911,9 +1911,7 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
     } catch (e) {
       if (context.mounted) {
         Navigator.of(context, rootNavigator: true).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Import failed: $e')),
-        );
+        BudToast.show(context, 'Import failed', isError: true);
       }
     }
   }

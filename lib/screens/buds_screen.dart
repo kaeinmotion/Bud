@@ -8,6 +8,7 @@ import '../models/bud_persona.dart';
 import '../state/buds_state.dart';
 import '../state/chat_state.dart';
 import '../widgets/app_drawer.dart';
+import '../widgets/bud_toast.dart';
 import '../widgets/floating_card.dart';
 import '../widgets/gradient_scaffold.dart';
 import '../services/bud_repository.dart';
@@ -444,6 +445,68 @@ class _BudRow extends StatelessWidget {
     );
   }
 
+  void _reportBud(BuildContext context, BuildContext sheetCtx) {
+    Navigator.of(sheetCtx).pop();
+    final c = BudsColors.of(context);
+    final reasons = [
+      'Harmful or dangerous content',
+      'Misleading or deceptive',
+      'Spam or low quality',
+      'Inappropriate for all ages',
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 40),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Container(
+                  width: 40, height: 4,
+                  decoration: BoxDecoration(
+                    color: c.surfaceHigh,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+            ),
+            Text('Report Bud',
+                style: GoogleFonts.poppins(
+                    fontSize: 16, fontWeight: FontWeight.w700, color: c.textPrimary)),
+            const SizedBox(height: 4),
+            Text('Select a reason',
+                style: GoogleFonts.poppins(fontSize: 13, color: c.textMuted)),
+            const SizedBox(height: 16),
+            for (final reason in reasons)
+              InkWell(
+                onTap: () {
+                  HapticFeedback.lightImpact();
+                  BudRepository.reportBud(bud.id, reason);
+                  Navigator.pop(context);
+                  BudToast.show(context, 'Report submitted');
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(reason,
+                      style: GoogleFonts.poppins(
+                          fontSize: 14, color: c.textPrimary)),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showDetail(BuildContext context, BudsState buds, bool isInstalled,
       bool isActive) {
     final c = BudsColors.of(context);
@@ -540,7 +603,38 @@ class _BudRow extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: BudsColors.primary,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        textStyle: GoogleFonts.poppins(
+                            fontSize: 14, fontWeight: FontWeight.w600),
+                      ),
+                      onPressed: () async {
+                        HapticFeedback.mediumImpact();
+                        await buds.publishToMarket(bud);
+                        if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+                      },
+                      child: const Text('Publish to Community'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                 ],
+                if (bud.publisherId == null || bud.publisherId != deviceId)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: c.textMuted,
+                      textStyle: GoogleFonts.poppins(
+                          fontSize: 13, fontWeight: FontWeight.w500),
+                    ),
+                    onPressed: () => _reportBud(context, sheetCtx),
+                    child: const Text('Report this Bud'),
+                  ),
                 TextButton(
                   style: TextButton.styleFrom(
                     foregroundColor: BudsColors.error,
@@ -559,7 +653,7 @@ class _BudRow extends StatelessWidget {
                   child: const Text('Remove'),
                 ),
               ]
-              else
+              else ...[
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton(
@@ -580,6 +674,16 @@ class _BudRow extends StatelessWidget {
                     child: const Text('Add'),
                   ),
                 ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: c.textMuted,
+                    textStyle: GoogleFonts.poppins(
+                        fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+                  onPressed: () => _reportBud(context, sheetCtx),
+                  child: const Text('Report this Bud'),
+                ),
+              ],
             ],
           ),
         ),
