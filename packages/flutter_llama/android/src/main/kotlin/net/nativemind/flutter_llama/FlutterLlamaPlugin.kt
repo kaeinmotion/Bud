@@ -26,17 +26,26 @@ class FlutterLlamaPlugin : FlutterPlugin, MethodCallHandler, EventChannel.Stream
         private const val CHANNEL_NAME = "flutter_llama"
         private const val EVENT_CHANNEL_NAME = "flutter_llama/stream"
 
-        init {
-            try {
+        @Volatile var nativeLibsLoaded = false
+            private set
+        @Volatile private var loadAttempted = false
+
+        fun ensureLibsLoaded(): Boolean {
+            if (loadAttempted) return nativeLibsLoaded
+            loadAttempted = true
+            return try {
                 System.loadLibrary("c++_shared")
                 System.loadLibrary("ggml")
                 System.loadLibrary("ggml-base")
                 System.loadLibrary("ggml-cpu")
                 System.loadLibrary("llama")
                 System.loadLibrary("flutter_llama_bridge")
+                nativeLibsLoaded = true
                 Log.d(TAG, "Native libraries loaded")
-            } catch (e: UnsatisfiedLinkError) {
+                true
+            } catch (e: Throwable) {
                 Log.e(TAG, "Failed to load native libraries: ${e.message}")
+                false
             }
         }
     }
@@ -62,6 +71,10 @@ class FlutterLlamaPlugin : FlutterPlugin, MethodCallHandler, EventChannel.Stream
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {
+        if (!ensureLibsLoaded()) {
+            result.error("NATIVE_UNAVAILABLE", "llama.cpp native libraries failed to load on this device", null)
+            return
+        }
         when (call.method) {
             "loadModel"      -> loadModel(call, result)
             "generate"       -> generate(call, result)

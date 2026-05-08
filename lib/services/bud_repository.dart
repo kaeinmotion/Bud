@@ -98,6 +98,19 @@ class BudRepository {
     } catch (_) {}
   }
 
+  // ── Report a bud to the shared database ─────────────────────────────────────
+
+  static Future<void> reportBud(String budId, String reason) async {
+    try {
+      final deviceId = await getOrCreateDeviceId();
+      await Supabase.instance.client.from('bud_reports').insert({
+        'bud_id': budId,
+        'reason': reason,
+        'reporter_device_id': deviceId,
+      }).timeout(const Duration(seconds: 10));
+    } catch (_) {}
+  }
+
   // ── Installed buds (explicit user choice — saved to disk) ────────────────────
 
   static Future<Map<String, BudPersona>> loadInstalledBuds() async {

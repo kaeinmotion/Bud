@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'package:disk_space/disk_space.dart';
 import 'package:flutter_llama/flutter_llama.dart';
 
 class DeviceCompat {
@@ -51,16 +50,12 @@ class DeviceService {
   static const _osOverheadBytes = 1500 * 1024 * 1024; // 1.5 GB
 
   Future<DeviceCompat> check(int modelSizeBytes) async {
-    final freeMb = await DiskSpace.getFreeDiskSpace;
-    final freeBytes = freeMb != null ? (freeMb * 1024 * 1024).toInt() : null;
+    // disk_space package removed temporarily - return permissive defaults
+    const int? freeBytes = null;
 
     final required = (modelSizeBytes * _storageFactor).toInt();
-    final hasStorage = freeBytes != null && freeBytes >= required;
-    final storageReason = hasStorage
-        ? null
-        : freeBytes != null
-            ? 'Needs ${DeviceCompat.fmt(required)}, ${DeviceCompat.fmt(freeBytes)} free'
-            : 'Storage unavailable';
+    const hasStorage = true;
+    const String? storageReason = null;
 
     bool isRiskyForRam = false;
     bool tooLargeForRam = false;

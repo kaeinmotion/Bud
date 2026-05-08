@@ -64,7 +64,8 @@ class ModelConfigService {
     final threads = cpuCount.clamp(2, 6);
 
     // Headroom after OS and model weights (5% llama.cpp overhead).
-    const osOverhead = 700 * 1024 * 1024;
+    // 1.2 GB matches real-world iOS system usage on 4 GB devices.
+    const osOverhead = 1200 * 1024 * 1024;
     final modelNeeds = (modelSizeBytes * 1.05).toInt();
     final available = ramBytes - modelNeeds - osOverhead;
 

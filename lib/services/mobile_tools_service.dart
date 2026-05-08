@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:device_calendar/device_calendar.dart';
 import 'package:dio/dio.dart';
-import 'package:disk_space/disk_space.dart';
+// import 'package:disk_space/disk_space.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_contacts/flutter_contacts.dart' hide Event;
 import 'package:permission_handler/permission_handler.dart';
@@ -193,16 +193,7 @@ class MobileToolsService {
   // ── Storage ───────────────────────────────────────────────────────────────────
 
   static Future<String> _getStorageInfo() async {
-    final freeMb  = await DiskSpace.getFreeDiskSpace;
-    final totalMb = await DiskSpace.getTotalDiskSpace;
-    if (freeMb == null || totalMb == null) return 'Storage info unavailable.';
-    final freeGb  = freeMb  / 1024;
-    final totalGb = totalMb / 1024;
-    final usedGb  = totalGb - freeGb;
-    final pct     = (usedGb / totalGb * 100).round();
-    return 'Storage: ${usedGb.toStringAsFixed(1)} GB used of '
-        '${totalGb.toStringAsFixed(1)} GB ($pct%) — '
-        '${freeGb.toStringAsFixed(1)} GB free';
+    return 'Storage info unavailable.';
   }
 
   // ── Clipboard ─────────────────────────────────────────────────────────────────

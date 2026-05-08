@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:quick_actions/quick_actions.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -16,12 +18,45 @@ import 'state/chat_state.dart';
 import 'state/settings_state.dart';
 import 'state/buds_state.dart';
 import 'screens/chat_screen.dart';
+import 'screens/terms_screen.dart';
+import 'screens/maintenance_screen.dart';
+
+void _writeCrashLog(String message) {
+  try {
+    // Use temp dir which is always writable on iOS sandbox
+    final file = File('${Directory.systemTemp.path}/bud_crash.txt');
+    file.writeAsStringSync(
+      '${DateTime.now().toIso8601String()}: $message\n',
+      mode: FileMode.append,
+    );
+    // ignore: avoid_print
+    print('[BUD_CRASH] $message');
+  } catch (e) {
+    // ignore: avoid_print
+    print('[BUD_CRASH_WRITE_FAILED] $e -- original: $message');
+  }
+}
 
 // Call runApp immediately — no awaits in main so the UI renders right away.
 // All async startup work happens inside _BudsAppState._asyncInit().
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  runApp(const BudsApp());
+  runZonedGuarded(
+    () {
+      WidgetsFlutterBinding.ensureInitialized();
+      FlutterError.onError = (FlutterErrorDetails details) {
+        _writeCrashLog('FlutterError: ${details.exceptionAsString()}\n${details.stack}');
+        FlutterError.presentError(details);
+      };
+      PlatformDispatcher.instance.onError = (error, stack) {
+        _writeCrashLog('PlatformError: $error\n$stack');
+        return false;
+      };
+      runApp(const BudsApp());
+    },
+    (error, stack) {
+      _writeCrashLog('ZoneError: $error\n$stack');
+    },
+  );
 }
 
 class BudsApp extends StatefulWidget {
@@ -102,19 +137,51 @@ class _ModelLoadingOverlayState extends State<_ModelLoadingOverlay>
 
 // ── Startup splash — shown while async init runs ─────────────────────────────
 
-class _StartupSplash extends StatelessWidget {
+class _StartupSplash extends StatefulWidget {
   const _StartupSplash();
+  @override
+  State<_StartupSplash> createState() => _StartupSplashState();
+}
+
+class _StartupSplashState extends State<_StartupSplash> {
+  int _seconds = 0;
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => _seconds++);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return const MaterialApp(
+    return MaterialApp(
       debugShowCheckedModeBanner: false,
       home: Scaffold(
-        backgroundColor: Color(0xFF0D0D0D),
+        backgroundColor: const Color(0xFF1A1AFF), // bright blue — unmistakable
         body: Center(
-          child: CircularProgressIndicator(
-            color: BudsColors.primary,
-            strokeWidth: 2,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(color: Colors.white, strokeWidth: 3),
+              const SizedBox(height: 24),
+              Text(
+                'Loading... ${_seconds}s',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -131,7 +198,9 @@ class _BudsAppState extends State<BudsApp> {
   final SettingsState _settings = SettingsState();
   final BudsState _budsState = BudsState();
   ChatState? _chatState;
+  VoidCallback? _budsListener;
   bool _initialized = false;
+  bool _termsAccepted = false;
 
   @override
   void initState() {
@@ -144,32 +213,83 @@ class _BudsAppState extends State<BudsApp> {
   }
 
   Future<void> _asyncInit() async {
-    // File-system migrations — fast, doesn't need Supabase.
-    await BudStorage.init();
-
-    // Supabase — cap at 8 s; the app works offline without it.
+    _writeCrashLog('[DIAG] asyncInit start');
     try {
-      await Supabase.initialize(url: kSupabaseUrl, anonKey: kSupabaseAnonKey)
-          .timeout(const Duration(seconds: 8));
-    } catch (_) {
-      // Continue; BudsState falls back to the bundled catalog.
+      _termsAccepted = await TermsScreen.hasAccepted();
+      _writeCrashLog('[DIAG] terms=$_termsAccepted');
+    } catch (e) {
+      _writeCrashLog('[DIAG] terms error: $e');
+      _termsAccepted = false;
     }
 
-    // Load buds catalog (and installed buds) now that Supabase is ready.
+    try {
+      await BudStorage.init();
+      _writeCrashLog('[DIAG] storage done');
+    } catch (e) {
+      _writeCrashLog('[DIAG] storage error: $e');
+    }
+
+    try {
+      await Supabase.initialize(url: kSupabaseUrl, anonKey: kSupabaseAnonKey)
+          .timeout(const Duration(seconds: 2));
+      _writeCrashLog('[DIAG] supabase done');
+    } catch (e) {
+      _writeCrashLog('[DIAG] supabase timeout/error: $e');
+    }
+
     unawaited(_budsState.load());
 
+    const QuickActions().initialize((shortcutType) {
+      if (shortcutType == 'new_chat') {
+        _chatState?.clear();
+      }
+    });
+    unawaited(const QuickActions().setShortcutItems([
+      const ShortcutItem(type: 'new_chat', localizedTitle: 'New Chat'),
+      const ShortcutItem(type: 'open_models', localizedTitle: 'Models'),
+    ]));
+
+    _writeCrashLog('[DIAG] calling setState initialized=true');
     if (mounted) setState(() => _initialized = true);
+    _writeCrashLog('[DIAG] asyncInit complete');
   }
 
   @override
   void dispose() {
+    if (_budsListener != null) {
+      _budsState.removeListener(_budsListener!);
+    }
     _lifecycleObserver.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!_initialized) return const _StartupSplash();
+    if (!_initialized) {
+      _writeCrashLog('[DIAG] build: showing splash');
+      return const _StartupSplash();
+    }
+    _writeCrashLog('[DIAG] build: initialized, termsAccepted=$_termsAccepted');
+
+    if (kMaintenanceMode) {
+      return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: BudsTheme.light,
+        darkTheme: BudsTheme.dark,
+        home: const MaintenanceScreen(),
+      );
+    }
+
+    if (!_termsAccepted) {
+      return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: BudsTheme.light,
+        darkTheme: BudsTheme.dark,
+        home: TermsScreen(
+          onAccepted: () => setState(() => _termsAccepted = true),
+        ),
+      );
+    }
 
     return MultiProvider(
       providers: [
@@ -183,9 +303,12 @@ class _BudsAppState extends State<BudsApp> {
             _modelsState.setChatState(chatState);
             _lifecycleObserver.chatState = chatState;
             chatState.activeBud = _budsState.activeBud;
-            _budsState.addListener(() {
-              chatState.activeBud = _budsState.activeBud;
-            });
+            if (_budsListener == null) {
+              _budsListener = () {
+                chatState.activeBud = _budsState.activeBud;
+              };
+              _budsState.addListener(_budsListener!);
+            }
             return chatState;
           },
         ),

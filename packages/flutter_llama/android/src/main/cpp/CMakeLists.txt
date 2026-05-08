@@ -11,12 +11,9 @@ set(CMAKE_C_FLAGS_RELEASE   "-O3 -DNDEBUG -ffunction-sections -fdata-sections -f
 set(CMAKE_EXE_LINKER_FLAGS_RELEASE    "-Wl,--gc-sections -Wl,--strip-all")
 set(CMAKE_SHARED_LINKER_FLAGS_RELEASE "-Wl,--gc-sections -Wl,--strip-all")
 
-# LTO (link-time optimisation) when the toolchain supports it
-include(CheckIPOSupported)
-check_ipo_supported(RESULT lto_supported OUTPUT lto_error)
-if(lto_supported)
-    cmake_policy(SET CMP0069 NEW)
-endif()
+# LTO disabled — check_ipo_supported triggers -fuse-ld=gold which fails on macOS cross-compile with NDK 27
+set(lto_supported FALSE)
+set(lto_error "LTO disabled for NDK cross-compile compatibility")
 
 # Set C++ standard
 set(CMAKE_CXX_STANDARD 17)
@@ -41,31 +38,12 @@ set(GGML_USE_LLAMAFILE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_AMX OFF CACHE BOOL "" FORCE)
 
-# GPU Acceleration for Android devices
-# Vulkan for modern devices (Android 7.0+)
-# OpenCL as fallback for older devices
-# CPU backend with NEON as last resort
-
-# Try to enable Vulkan (best performance on modern devices)
-find_library(vulkan-lib vulkan)
-if(vulkan-lib)
-    set(GGML_VULKAN ON CACHE BOOL "" FORCE)
-    message(STATUS "🚀 Vulkan GPU acceleration ENABLED")
-    message(STATUS "   Supported: Adreno 5xx+, Mali-G71+, Samsung Exynos 9+")
-    message(STATUS "   Expected: 4-8x faster than CPU")
-else()
-    # Try OpenCL as fallback
-    find_library(opencl-lib OpenCL)
-    if(opencl-lib)
-        set(GGML_OPENCL ON CACHE BOOL "" FORCE)
-        message(STATUS "⚡ OpenCL GPU acceleration ENABLED (fallback)")
-        message(STATUS "   Supported: Most Android devices with GPU")
-        message(STATUS "   Expected: 2-5x faster than CPU")
-    else()
-        message(STATUS "⚡ Using optimized CPU backend with ARM NEON")
-        message(STATUS "   GPU libraries not found, falling back to CPU")
-    endif()
-endif()
+# GPU disabled — Vulkan/OpenCL headers not available when cross-compiling on macOS
+set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
+set(GGML_OPENCL OFF CACHE BOOL "" FORCE)
+set(vulkan-lib "")
+set(opencl-lib "")
+message(STATUS "⚡ Using optimized CPU backend with ARM NEON")
 
 message(STATUS "   Works on: All ARM64 Android devices")
 

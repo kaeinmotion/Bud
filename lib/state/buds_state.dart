@@ -83,14 +83,19 @@ class BudsState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ── Create + publish to marketplace ─────────────────────────────────────────
+  // ── Create locally (no auto-publish) ────────────────────────────────────────
 
-  Future<void> createAndPublish(BudPersona bud) async {
+  Future<void> createBud(BudPersona bud) async {
     _installed[bud.id] = bud;
     if (_catalog.isNotEmpty) _catalog = [..._catalog, bud];
     await BudRepository.installBud(bud);
     await setActive(bud.id);
     notifyListeners();
+  }
+
+  // ── Publish to community marketplace (explicit user action) ──────────────────
+
+  Future<void> publishToMarket(BudPersona bud) async {
     await BudRepository.publishBud(bud);
   }
 

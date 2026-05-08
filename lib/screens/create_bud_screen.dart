@@ -96,7 +96,7 @@ class _CreateBudScreenState extends State<CreateBudScreen> {
     if (_isEdit) {
       await budsState.updateBud(bud);
     } else {
-      await budsState.createAndPublish(bud);
+      await budsState.createBud(bud);
     }
 
     if (mounted) Navigator.pop(context);
@@ -233,7 +233,7 @@ class _CreateBudScreenState extends State<CreateBudScreen> {
             padding: const EdgeInsets.only(right: 8),
             child: TextButton(
               onPressed: _saving ? null : _save,
-              child: Text(_isEdit ? 'Save' : 'Publish',
+              child: Text('Save',
                   style: GoogleFonts.poppins(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,

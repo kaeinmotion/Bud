@@ -289,7 +289,21 @@ class ModelsState extends ChangeNotifier {
             success = false;
           }
           if (success) {
-            await ModelConfigService.save(model.filename, config);
+            // Write the tier-adjusted values that llm_service actually used
+            // back into settings so the Settings screen shows real numbers.
+            _settings.contextSize      = _llmService.actualContextSize;
+            _settings.gpuLayers        = _llmService.actualGpuLayers.toDouble();
+            _settings.computeBackend   = _llmService.actualComputeBackend;
+            _settings.keyCacheType     = _llmService.actualKeyCacheType;
+            _settings.valueCacheType   = _llmService.actualKeyCacheType;
+            await ModelConfigService.save(model.filename, config.copyWith(
+              contextSize:    _llmService.actualContextSize,
+              gpuLayers:      _llmService.actualGpuLayers,
+              computeBackend: _llmService.actualComputeBackend,
+              keyCacheType:   _llmService.actualKeyCacheType,
+              valueCacheType: _llmService.actualKeyCacheType,
+              configuredAt:   DateTime.now(),
+            ));
             await _settings.save();
             break;
           }
