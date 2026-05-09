@@ -1,12 +1,9 @@
-import 'dart:typed_data';
-
 enum AttachmentKind { image, document }
 
 class Attachment {
   final AttachmentKind kind;
   final String fileName;
   final String filePath;
-  final Uint8List? imageBytes;
   final String? extractedText;
   final int fileSize;
 
@@ -14,7 +11,6 @@ class Attachment {
     required this.kind,
     required this.fileName,
     required this.filePath,
-    this.imageBytes,
     this.extractedText,
     required this.fileSize,
   });
@@ -23,7 +19,6 @@ class Attachment {
         kind: kind,
         fileName: fileName,
         filePath: filePath,
-        imageBytes: imageBytes,
         extractedText: extractedText ?? this.extractedText,
         fileSize: fileSize,
       );

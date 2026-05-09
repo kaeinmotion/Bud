@@ -23,6 +23,7 @@ class LifecycleObserver with WidgetsBindingObserver {
   void didHaveMemoryPressure() {
     if (_llmService.isLoaded) {
       _llmService.unloadModel();
+      chatState?.notifyError('Low memory: model unloaded. Reload in Models.');
     }
   }
 
@@ -30,9 +31,9 @@ class LifecycleObserver with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      // Always flush pending chat messages on background/close so the current
-      // session survives a force-quit or swipe-away between sends.
+      // Flush pending chat messages and settings on background/close.
       unawaited(chatState?.flushPending().catchError((_) {}));
+      unawaited(_settings.save().catchError((_) {}));
 
       if (_settings.autoOffload && _llmService.isLoaded) {
         _llmService.unloadModel();

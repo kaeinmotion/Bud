@@ -42,8 +42,6 @@ class _ChatScreenState extends State<ChatScreen> {
   final _scrollController = ScrollController();
   Attachment? _attachment;
 
-  // Tracks whether streaming content has reached 10 words — triggers the
-  // gradient fade exactly once per generation, not on every token.
   bool _streamingContentRich = false;
   bool _footerGlass = false;
   ChatState? _trackedChatState;
@@ -54,8 +52,19 @@ class _ChatScreenState extends State<ChatScreen> {
     final cs = context.read<ChatState>();
     if (_trackedChatState != cs) {
       _trackedChatState?.streamingContent.removeListener(_onStreamingChanged);
+      _trackedChatState?.removeListener(_onChatError);
       _trackedChatState = cs;
       cs.streamingContent.addListener(_onStreamingChanged);
+      cs.addListener(_onChatError);
+    }
+  }
+
+  void _onChatError() {
+    if (!mounted) return;
+    final error = _trackedChatState?.error;
+    if (error != null) {
+      BudToast.show(context, error, isError: true, duration: const Duration(seconds: 4));
+      _trackedChatState?.dismissError();
     }
   }
 
@@ -68,6 +77,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _trackedChatState?.streamingContent.removeListener(_onStreamingChanged);
+    _trackedChatState?.removeListener(_onChatError);
     _scrollController.removeListener(_onFooterGlass);
     _inputController.dispose();
     _scrollController.dispose();
@@ -277,19 +287,6 @@ class _ChatScreenState extends State<ChatScreen> {
                           isLast: isLastMsg,
                         );
                       },
-                    ),
-                  ),
-                // Error banner floats just below the AppBar — tap to dismiss
-                if (chat.error != null)
-                  Positioned(
-                    top: topInset + 6,
-                    left: 0,
-                    right: 0,
-                    child: RepaintBoundary(
-                      child: GestureDetector(
-                        onTap: chat.dismissError,
-                        child: _ErrorBanner(message: chat.error!),
-                      ),
                     ),
                   ),
               ],
@@ -568,6 +565,7 @@ class _InputBarState extends State<_InputBar> {
   bool _voiceMode = false;
   bool _voiceListening = false;
   bool _pendingVoiceResponse = false;
+  String _lastInterimWords = '';
   FlutterTts? _tts;
   bool _ttsSpeaking = false;
   ChatState? _chatState;
@@ -623,17 +621,22 @@ class _InputBarState extends State<_InputBar> {
         if (mounted) setState(() => _sttAvailable = false);
       },
       onStatus: (status) {
-        // When STT stops without producing a final result (silence timeout),
-        // restart listening so voice mode stays active.
-        if (status == 'notListening' &&
-            _voiceMode &&
-            _voiceListening &&
-            !_pendingVoiceResponse &&
-            mounted) {
+        if (status == 'notListening' && _voiceMode && _voiceListening && mounted) {
           setState(() => _voiceListening = false);
-          Future.delayed(const Duration(milliseconds: 400), () {
-            if (_voiceMode && mounted) _startVoiceListen();
-          });
+          // finalResult may never fire on some iOS versions — send whatever was heard.
+          if (_lastInterimWords.isNotEmpty && !_pendingVoiceResponse) {
+            final words = _lastInterimWords;
+            _lastInterimWords = '';
+            widget.controller.text = words;
+            widget.controller.selection =
+                TextSelection.collapsed(offset: widget.controller.text.length);
+            setState(() => _pendingVoiceResponse = true);
+            widget.onSend();
+          } else if (!_pendingVoiceResponse) {
+            Future.delayed(const Duration(milliseconds: 400), () {
+              if (_voiceMode && mounted) _startVoiceListen();
+            });
+          }
         }
       },
     );
@@ -683,11 +686,17 @@ class _InputBarState extends State<_InputBar> {
     if (!_voiceMode || !mounted) return;
     await _ensureStt();
     if (!_sttAvailable || !_voiceMode) return;
+    _lastInterimWords = '';
     setState(() => _voiceListening = true);
     await _stt!.listen(
       onResult: (r) {
         if (!_voiceMode || !mounted) return;
+        // Track all recognized words — finalResult may never fire on some iOS versions.
+        if (r.recognizedWords.isNotEmpty) {
+          _lastInterimWords = r.recognizedWords;
+        }
         if (r.finalResult && r.recognizedWords.isNotEmpty) {
+          _lastInterimWords = '';
           widget.controller.text = r.recognizedWords;
           widget.controller.selection =
               TextSelection.collapsed(offset: widget.controller.text.length);
@@ -1176,25 +1185,40 @@ class _InputBarState extends State<_InputBar> {
                       icon: HugeIcons.strokeRoundedScan,
                       label: 'Scan',
                       onTap: () async {
+                        final onChanged = widget.onAttachmentChanged;
+                        final ctx = context;
                         Navigator.pop(context);
+                        // Small delay so the bottom sheet fully dismisses before
+                        // VNDocumentCameraViewController presents itself.
                         await Future<void>.delayed(const Duration(milliseconds: 400));
-                        final paths = await CunningDocumentScanner.getPictures(
-                          noOfPages: 1,
-                          isGalleryImportAllowed: false,
-                        );
-                        if (paths == null || paths.isEmpty || !mounted) return;
-                        final path = paths.first;
-                        final bytes = await File(path).readAsBytes();
-                        final text = await AttachmentService.ocrImage(path);
-                        final a = Attachment(
-                          kind: AttachmentKind.image,
-                          fileName: 'scan.jpg',
-                          filePath: path,
-                          imageBytes: bytes,
-                          extractedText: text,
-                          fileSize: bytes.length,
-                        );
-                        if (mounted) widget.onAttachmentChanged(a);
+                        try {
+                          // VNDocumentCameraViewController handles camera permission
+                          // natively — iOS shows the system dialog if needed.
+                          final paths = await CunningDocumentScanner.getPictures(
+                            noOfPages: 1,
+                            isGalleryImportAllowed: false,
+                          );
+                          if (paths == null || paths.isEmpty) return;
+                          final path = paths.first;
+                          final fileSize = await File(path).length();
+                          final text = await AttachmentService.ocrImage(path);
+                          onChanged(Attachment(
+                            kind: AttachmentKind.image,
+                            fileName: 'scan.jpg',
+                            filePath: path,
+                            extractedText: text,
+                            fileSize: fileSize,
+                          ));
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            BudToast.show(
+                              ctx,
+                              'Scan failed: ${e.toString().split('\n').first}',
+                              isError: true,
+                              duration: const Duration(seconds: 4),
+                            );
+                          }
+                        }
                       },
                     ),
                   ],
@@ -1442,6 +1466,10 @@ class _UserBubble extends StatelessWidget {
                   fit: BoxFit.cover,
                   width: double.infinity,
                   height: 180,
+                  // Cap the decoded bitmap in Flutter's ImageCache to ~480px wide.
+                  // Without this, a 1280px image decodes to ~6MB per message and
+                  // the cache grows unbounded across the conversation.
+                  cacheWidth: 480,
                   errorBuilder: (_, __, ___) => const SizedBox(height: 180),
                 ),
               if (hasDoc)
@@ -2102,6 +2130,7 @@ class _AttachmentChip extends StatelessWidget {
                 width: 48,
                 height: 48,
                 fit: BoxFit.cover,
+                cacheWidth: 96,
                 errorBuilder: (_, __, ___) => _docIcon(c),
               ),
             )

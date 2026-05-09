@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:quick_actions/quick_actions.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'app/colors.dart';
@@ -75,58 +74,27 @@ class _ModelLoadingOverlay extends StatefulWidget {
   State<_ModelLoadingOverlay> createState() => _ModelLoadingOverlayState();
 }
 
-class _ModelLoadingOverlayState extends State<_ModelLoadingOverlay>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse;
-  late final Animation<double> _scale;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulse = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    )..repeat(reverse: true);
-    _scale = Tween<double>(begin: 0.92, end: 1.05).animate(
-      CurvedAnimation(parent: _pulse, curve: Curves.easeInOut),
-    );
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
+class _ModelLoadingOverlayState extends State<_ModelLoadingOverlay> {
   @override
   Widget build(BuildContext context) {
     final isLoading = context.select<ModelsState, bool>((m) => m.isLoading);
     if (!isLoading) return const SizedBox.shrink();
-
     final c = BudsColors.of(context);
     return IgnorePointer(
       ignoring: false,
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
         child: Container(
-          color: c.background.withValues(alpha: 0.70),
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ScaleTransition(
-                  scale: _scale,
-                  child: SvgPicture.asset(
-                    'assets/logo2.svg',
-                    width: 96,
-                    height: 96,
-                    colorFilter: const ColorFilter.mode(
-                      BudsColors.primary,
-                      BlendMode.srcIn,
-                    ),
-                  ),
-                ),
-              ],
+          color: c.background.withOpacity(0.70),
+          child: const Center(
+            child: SizedBox(
+              width: 64,
+              height: 64,
+              child: CircularProgressIndicator(
+                strokeWidth: 6,
+                color: BudsColors.primary,
+                strokeCap: StrokeCap.round,
+              ),
             ),
           ),
         ),

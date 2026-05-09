@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/attachment.dart';
 import '../models/bud_persona.dart';
-import '../services/attachment_service.dart';
 import '../services/audio_classifier_service.dart';
 import '../services/conversation_store.dart';
 import '../services/core_ml_service.dart';
@@ -250,23 +250,32 @@ class ChatState extends ChangeNotifier {
     String? imageBase64;
 
     if (attachment != null) {
-      if (attachment.isDocument && attachment.extractedText != null) {
-        final truncated = _truncateContext(
-            attachment.extractedText!,
-            contextChars: (_llmService.contextSize * 3).clamp(4000, 24000));
-        contextText =
-            '[Document: ${attachment.fileName}]\n$truncated\n[End of document]';
-      } else if (attachment.isImage) {
-        if (isUsingRemote && attachment.imageBytes != null) {
-          imageBase64 = base64Encode(attachment.imageBytes!);
+      if (attachment.isDocument) {
+        final raw = attachment.extractedText ?? '';
+        if (raw.trim().isNotEmpty) {
+          final truncated = _truncateContext(
+              raw,
+              contextChars: (_llmService.contextSize * 3).clamp(4000, 24000));
+          contextText =
+              '[Document: ${attachment.fileName}]\n$truncated\n[End of document]';
         } else {
-          final ocrText = await AttachmentService.ocrImage(attachment.filePath);
-          if (ocrText != null && ocrText.trim().isNotEmpty) {
-            contextText = '[Image — OCR extracted text]\n${ocrText.trim()}';
-          } else {
-            contextText =
-                '[Image attached. You cannot view images — ask the user to describe what is relevant in the image.]';
-          }
+          contextText =
+              '[Document: ${attachment.fileName}]\n[Text could not be extracted from this file — it may be a scanned image PDF or an unsupported format. Ask the user to paste the relevant content directly.]\n[End of document]';
+        }
+      } else if (attachment.isImage) {
+        if (isUsingRemote) {
+          final bytes = await File(attachment.filePath).readAsBytes();
+          imageBase64 = base64Encode(bytes);
+        } else {
+          // For scanned documents, OCR was run at scan time and stored in
+          // extractedText. For camera/gallery photos, the local LLM is
+          // text-only and cannot see images — running OCR here for regular
+          // photos loads Vision's recognition model (~75 MB) alongside the
+          // LLM and causes OOM crashes on low-RAM devices.
+          final ocr = attachment.extractedText?.trim() ?? '';
+          contextText = ocr.isNotEmpty
+              ? '[Scanned document]\n$ocr'
+              : '[Image attached. This model cannot view images. Ask the user to describe what they want you to know about it.]';
         }
       }
     }
@@ -679,7 +688,9 @@ class ChatState extends ChangeNotifier {
       charTotal += len;
       windowStart--;
     }
-    final minStart = msgs.length > 2 ? msgs.length - 2 : 0;
+    // On very small contexts keep only the last exchange to avoid overflow.
+    final keepLast = _llmService.contextSize <= 512 ? 1 : 2;
+    final minStart = msgs.length > keepLast ? msgs.length - keepLast : 0;
     final window = msgs.sublist(windowStart.clamp(0, minStart));
     // When old messages are being dropped, prepend a condensed version so the
     // model retains the gist of earlier context without consuming full tokens.
@@ -835,6 +846,11 @@ class ChatState extends ChangeNotifier {
 
   void dismissError() {
     _error = null;
+    notifyListeners();
+  }
+
+  void notifyError(String msg) {
+    _error = msg;
     notifyListeners();
   }
 

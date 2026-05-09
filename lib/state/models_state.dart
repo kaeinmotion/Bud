@@ -314,7 +314,11 @@ class ModelsState extends ChangeNotifier {
           _chatState?.setCurrentModelId(model.modelId);
           _chatState?.setCoreMLService(null);
         } else {
-          _error = 'Load failed. Try a smaller model or lower GPU layers in Settings.';
+          // Stale or corrupt model config caused all attempts to fail.
+          // Delete it so the next load recomputes fresh from hardware caps.
+          await ModelConfigService.delete(model.filename);
+          _error = 'Could not load model. Cached config was reset — tap Load to try again. '
+              'If it still fails, try a smaller quantization or reduce GPU layers in Settings.';
         }
       }
     } catch (e) {

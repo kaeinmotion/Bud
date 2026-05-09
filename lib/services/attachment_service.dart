@@ -18,13 +18,13 @@ class AttachmentService {
       imageQuality: 85,
     );
     if (xf == null) return null;
-    final bytes = await xf.readAsBytes();
+    // Stat the file for size; never load bytes into Dart heap.
+    final fileSize = await File(xf.path).length();
     return Attachment(
       kind: AttachmentKind.image,
       fileName: p.basename(xf.path),
       filePath: xf.path,
-      imageBytes: bytes,
-      fileSize: bytes.length,
+      fileSize: fileSize,
     );
   }
 

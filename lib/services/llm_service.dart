@@ -183,7 +183,11 @@ class LlmService {
     if (success) {
       _loaded     = true;
       _loadedPath = modelPath;
-      _maxTokens  = settings.imageMaxTokens.round();
+      // On tiny contexts cap response tokens to 40% of context so the KV cache
+      // never fills completely, which causes OOM crashes on the second prompt.
+      _maxTokens = contextSize <= 512
+          ? (contextSize * 0.4).round().clamp(64, 200)
+          : settings.imageMaxTokens.round();
       _actualGpuLayers        = nGpuLayers;
       _actualComputeBackend   = useGpu ? 'metal' : 'cpu';
       _actualContextSize      = contextSize;

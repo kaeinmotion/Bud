@@ -187,24 +187,16 @@ class _ModelsScreenState extends State<ModelsScreen> {
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      useSafeArea: false,
-      builder: (_) => DraggableScrollableSheet(
-        initialChildSize: 0.55,
-        minChildSize: 0.35,
-        maxChildSize: 1.0,
-        expand: false,
-        builder: (ctx, scrollCtrl) => StatefulBuilder(
-          builder: (ctx2, setLocal) {
-            final c = BudsColors.of(ctx2);
-            return Container(
-              decoration: BoxDecoration(
-                color: c.surface,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-              ),
-              padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.of(ctx2).padding.bottom + 24),
-              child: SingleChildScrollView(
-                controller: scrollCtrl,
-                child: Column(
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final c = BudsColors.of(ctx);
+          return Container(
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            ),
+            padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.of(ctx).padding.bottom + 24),
+            child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -341,10 +333,8 @@ class _ModelsScreenState extends State<ModelsScreen> {
                 ),
               ],
             ),
-              ),
-            );
-          },
-        ),
+          );
+        },
       ),
     );
   }
@@ -694,14 +684,13 @@ class _Chip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
       decoration: BoxDecoration(
-        color: BudsColors.of(context).surfaceHigh,
+        color: color,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color),
       ),
       child: Text(
         label,
         style: GoogleFonts.poppins(
-          color: color,
+          color: Colors.white,
           fontSize: 12,
           fontWeight: FontWeight.w600,
         ),
@@ -2267,7 +2256,6 @@ class _HfSearchSheetState extends State<_HfSearchSheet> {
               ),
             ),
           ),
-          Divider(height: 1, color: c.border),
           // Results
           Expanded(
             child: _results.isEmpty && !_searching

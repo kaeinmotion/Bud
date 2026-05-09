@@ -595,8 +595,28 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             return
         }
         queue.async {
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: imagePath)),
-                  let cgImage = UIImage(data: data)?.cgImage else {
+            // UIImage(contentsOfFile:) skips the intermediate Data allocation
+            // that UIImage(data:) requires, halving peak memory for large images.
+            guard let source = UIImage(contentsOfFile: imagePath) else {
+                DispatchQueue.main.async { result("") }
+                return
+            }
+            // Downscale to 800 px on the longest side before passing to Vision.
+            // Text is recognisable at this resolution and the CGImage footprint
+            // drops from ~6.5 MB (1280 px) to ~2.5 MB, reducing OOM risk when
+            // an LLM is simultaneously resident in memory.
+            let maxDim: CGFloat = 800
+            let sz = source.size
+            let scale = min(maxDim / sz.width, maxDim / sz.height, 1.0)
+            let renderSize = scale < 1.0
+                ? CGSize(width: (sz.width  * scale).rounded(),
+                         height: (sz.height * scale).rounded())
+                : sz
+            let renderer = UIGraphicsImageRenderer(size: renderSize)
+            let scaled = renderer.image { _ in
+                source.draw(in: CGRect(origin: .zero, size: renderSize))
+            }
+            guard let cgImage = scaled.cgImage else {
                 DispatchQueue.main.async { result("") }
                 return
             }
