@@ -1,7 +1,7 @@
 name: buds
 description: Offline AI assistant — chat with local LLMs on your device.
 publish_to: "none"
-version: 1.0.5+6
+version: 1.0.6+1
 
 environment:
   sdk: ">=3.2.0 <4.0.0"
