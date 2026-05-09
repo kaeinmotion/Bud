@@ -930,6 +930,19 @@ class _PersonaSectionState extends State<_PersonaSection> {
           hintText: 'Global context for every bud',
           hintStyle: GoogleFonts.poppins(
               color: BudsColors.of(context).textMuted, fontSize: 14),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: BudsColors.of(context).border, width: 0.8),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide(color: BudsColors.of(context).border, width: 0.8),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: BudsColors.primary, width: 1.2),
+          ),
+          contentPadding: const EdgeInsets.all(12),
         ),
         onChanged: (val) => widget.s.set((x) => x.globalSystemPrompt = val),
       ),

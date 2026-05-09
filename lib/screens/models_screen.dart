@@ -186,21 +186,25 @@ class _ModelsScreenState extends State<ModelsScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (_) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          final c = BudsColors.of(ctx);
-          return Container(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(ctx).size.height * 0.75,
-            ),
-            decoration: BoxDecoration(
-              color: c.surface,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            ),
-            padding: EdgeInsets.fromLTRB(
-                20, 0, 20, MediaQuery.of(ctx).padding.bottom + 24),
-            child: SingleChildScrollView(
-              child: Column(
+      isScrollControlled: true,
+      useSafeArea: false,
+      builder: (_) => DraggableScrollableSheet(
+        initialChildSize: 0.55,
+        minChildSize: 0.35,
+        maxChildSize: 1.0,
+        expand: false,
+        builder: (ctx, scrollCtrl) => StatefulBuilder(
+          builder: (ctx2, setLocal) {
+            final c = BudsColors.of(ctx2);
+            return Container(
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+              ),
+              padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.of(ctx2).padding.bottom + 24),
+              child: SingleChildScrollView(
+                controller: scrollCtrl,
+                child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -337,9 +341,10 @@ class _ModelsScreenState extends State<ModelsScreen> {
                 ),
               ],
             ),
-            ),
-          );
-        },
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -912,7 +917,10 @@ class _DownloadedModelCard extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  _HfAvatar(author: model.modelId.startsWith('local/') ? '' : model.modelId.split('/').first, size: 38),
+                  if (curated != null)
+                    HugeIcon(icon: curated.icon, color: Color(curated.iconColor), size: 38)
+                  else
+                    _HfAvatar(author: model.modelId.startsWith('local/') ? '' : model.modelId.split('/').first, size: 38),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -1007,34 +1015,76 @@ class _DownloadedModelCard extends StatelessWidget {
   }
 
   Future<void> _confirmDelete(BuildContext context) async {
-    final ok = await showDialog<bool>(
+    final c = BudsColors.of(context);
+    final ok = await showModalBottomSheet<bool>(
       context: context,
-      builder: (ctx) {
-        final c = BudsColors.of(ctx);
-        return AlertDialog(
-          backgroundColor: c.surface,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Text('Delete model?',
-              style: GoogleFonts.poppins(color: c.textPrimary)),
-          content: Text(
-            '${model.filename} will be removed.',
-            style: GoogleFonts.poppins(color: c.textMuted),
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        decoration: BoxDecoration(
+          color: c.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 20),
+                    decoration: BoxDecoration(
+                      color: c.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Text(
+                  'Delete model?',
+                  style: GoogleFonts.poppins(
+                    color: c.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '${model.filename} will be removed.',
+                  style: GoogleFonts.poppins(
+                    color: c.textMuted,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: Text('Cancel', style: GoogleFonts.poppins()),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: BudsColors.error,
+                        ),
+                        onPressed: () => Navigator.pop(context, true),
+                        child: Text('Delete', style: GoogleFonts.poppins()),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child:
-                  Text('Cancel', style: GoogleFonts.poppins(color: c.textMuted)),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text('Delete',
-                  style: GoogleFonts.poppins(color: BudsColors.error)),
-            ),
-          ],
-        );
-      },
+        ),
+      ),
     );
     if (ok == true && context.mounted) {
       await context.read<ModelsState>().deleteModel(model);

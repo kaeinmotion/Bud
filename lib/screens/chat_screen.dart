@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
@@ -44,6 +45,7 @@ class _ChatScreenState extends State<ChatScreen> {
   // Tracks whether streaming content has reached 10 words — triggers the
   // gradient fade exactly once per generation, not on every token.
   bool _streamingContentRich = false;
+  bool _footerGlass = false;
   ChatState? _trackedChatState;
 
   @override
@@ -58,11 +60,24 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onFooterGlass);
+  }
+
+  @override
   void dispose() {
     _trackedChatState?.streamingContent.removeListener(_onStreamingChanged);
+    _scrollController.removeListener(_onFooterGlass);
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _onFooterGlass() {
+    if (!_scrollController.hasClients) return;
+    final glass = _scrollController.position.maxScrollExtent > 0;
+    if (glass != _footerGlass) setState(() => _footerGlass = glass);
   }
 
   void _onStreamingChanged() {
@@ -128,15 +143,21 @@ class _ChatScreenState extends State<ChatScreen> {
       appBar: _buildAppBar(context),
       drawer: const AppDrawer(active: DrawerItem.chat),
       body: Builder(
-        builder: (ctx) => Column(
+        builder: (ctx) => Stack(
           children: [
-            Expanded(child: _body(ctx)),
-            _InputBar(
-              controller: _inputController,
-              onSend: _send,
-              scrollToBottom: _scrollToBottom,
-              attachment: _attachment,
-              onAttachmentChanged: (a) => setState(() => _attachment = a),
+            Positioned.fill(child: _body(ctx)),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: _InputBar(
+                controller: _inputController,
+                onSend: _send,
+                scrollToBottom: _scrollToBottom,
+                attachment: _attachment,
+                onAttachmentChanged: (a) => setState(() => _attachment = a),
+                footerGlass: _footerGlass,
+              ),
             ),
           ],
         ),
@@ -174,7 +195,7 @@ class _ChatScreenState extends State<ChatScreen> {
             padding: EdgeInsets.zero,
             visualDensity: VisualDensity.compact,
             icon: HugeIcon(
-              icon: HugeIcons.strokeRoundedShare01,
+              icon: HugeIcons.strokeRoundedShare08,
               color: BudsColors.of(context).textPrimary,
               size: 24,
             ),
@@ -240,7 +261,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   RepaintBoundary(
                     child: ListView.builder(
                       controller: _scrollController,
-                      padding: EdgeInsets.fromLTRB(16, topInset + 8, 16, 16),
+                      padding: EdgeInsets.fromLTRB(16, topInset + 8, 16, 100),
                       itemCount: chat.messages.length,
                       itemBuilder: (_, i) {
                         final isLastMsg = i == chat.messages.length - 1;
@@ -521,6 +542,7 @@ class _InputBar extends StatefulWidget {
   final VoidCallback scrollToBottom;
   final Attachment? attachment;
   final ValueChanged<Attachment?> onAttachmentChanged;
+  final bool footerGlass;
 
   const _InputBar({
     required this.controller,
@@ -528,6 +550,7 @@ class _InputBar extends StatefulWidget {
     required this.scrollToBottom,
     required this.attachment,
     required this.onAttachmentChanged,
+    required this.footerGlass,
   });
 
   @override
@@ -784,29 +807,34 @@ class _InputBarState extends State<_InputBar> {
                         ? 'Listening...'
                         : 'Message';
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        16, 8, 16,
-        MediaQuery.of(context).viewInsets.bottom + 16,
-      ),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        decoration: BoxDecoration(
-          color: c.surface,
-          borderRadius: BorderRadius.circular(26),
-          border: Border.all(
-            color: borderActive ? BudsColors.primary : c.border,
-            width: borderActive ? 1.5 : 0.8,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.08),
-              blurRadius: 20,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Column(
+    final inputPadding = EdgeInsets.fromLTRB(
+      16, 8, 16,
+      MediaQuery.of(context).viewInsets.bottom + 16,
+    );
+
+    if (!widget.footerGlass) {
+      return Container(
+        color: Colors.transparent,
+        child: Padding(
+          padding: inputPadding,
+          child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              decoration: BoxDecoration(
+                color: c.surfaceHigh.withValues(alpha: 0.9),
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(
+                  color: borderActive ? BudsColors.primary : c.border,
+                  width: borderActive ? 1.5 : 0.8,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 20,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (hasAttachment) ...[
@@ -921,6 +949,160 @@ class _InputBarState extends State<_InputBar> {
               ],
             ),
           ],
+        ),
+      ),
+    ),
+    );
+    }
+
+    // Glass branch — blur + gradient when content overflows
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                c.background.withValues(alpha: 0.0),
+                c.background.withValues(alpha: 0.85),
+                c.background.withValues(alpha: 0.95),
+              ],
+              stops: const [0.0, 0.3, 1.0],
+            ),
+          ),
+          child: Padding(
+            padding: inputPadding,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              decoration: BoxDecoration(
+                color: c.surfaceHigh.withValues(alpha: 0.9),
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(
+                  color: borderActive ? BudsColors.primary : c.border,
+                  width: borderActive ? 1.5 : 0.8,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 20,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (hasAttachment) ...[
+                    _AttachmentChip(
+                      attachment: widget.attachment!,
+                      onRemove: () => widget.onAttachmentChanged(null),
+                    ),
+                    Divider(height: 1, thickness: 0.5, color: c.border),
+                  ],
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      if (isClassifier && !_classifying)
+                        GestureDetector(
+                          onTap: _pickAndClassifyAudioFile,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 2, 0),
+                            child: HugeIcon(
+                              icon: HugeIcons.strokeRoundedAttachment01,
+                              color: c.textMuted,
+                              size: 22,
+                            ),
+                          ),
+                        ),
+                      if (canChat && !_voiceMode && !isClassifier)
+                        GestureDetector(
+                          onTap: _showAttachmentMenu,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 2, 0),
+                            child: HugeIcon(
+                              icon: HugeIcons.strokeRoundedAttachment01,
+                              color: c.textMuted,
+                              size: 22,
+                            ),
+                          ),
+                        ),
+                      Expanded(
+                        child: TextField(
+                          controller: widget.controller,
+                          enabled: canChat && !_voiceMode && !isClassifier,
+                          maxLines: 5,
+                          minLines: 1,
+                          textInputAction: TextInputAction.newline,
+                          style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 15),
+                          decoration: InputDecoration(
+                            hintText: hintText,
+                            hintStyle: GoogleFonts.poppins(
+                              color: (borderActive || _voiceMode || isClassifier)
+                                  ? BudsColors.primary
+                                  : c.textMuted,
+                              fontSize: 15,
+                            ),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            filled: false,
+                            contentPadding: EdgeInsets.fromLTRB(
+                              (canChat && !_voiceMode && !isClassifier) ? 6 : 18, 13, 8, 13,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (canChat && !isGenerating && !_voiceMode && !isClassifier)
+                        GestureDetector(
+                          onTapDown: (_) => _startDictation(),
+                          onTapUp: (_) => _stopDictation(),
+                          onTapCancel: _stopDictation,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 150),
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: _listening ? c.surfaceHigh : Colors.transparent,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Center(
+                              child: HugeIcon(
+                                icon: HugeIcons.strokeRoundedMic01,
+                                color: _listening ? BudsColors.primary : c.textMuted,
+                                size: 20,
+                              ),
+                            ),
+                          ),
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 8, 8, 8),
+                        child: isClassifier
+                            ? _ClassifyButton(
+                                classifying: _classifying,
+                                onTap: _classifying ? _stopAndClassify : _startClassifying,
+                              )
+                            : showVoiceRight
+                                ? _VoiceModeButton(
+                                    active: _voiceMode,
+                                    listening: _voiceListening,
+                                    speaking: _ttsSpeaking,
+                                    onTap: _toggleVoiceMode,
+                                  )
+                                : _SendButton(
+                                    enabled: canChat && !isGenerating,
+                                    isGenerating: isGenerating,
+                                    onTap: widget.onSend,
+                                    onStop: () => context.read<ChatState>().stopGeneration(),
+                                  ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:provider/provider.dart';
 import '../app/colors.dart';
+import '../app/constants.dart';
 import '../services/hf_api_service.dart';
 import '../state/chat_state.dart';
 import '../widgets/app_drawer.dart';
@@ -303,7 +304,29 @@ class _ConversationTile extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              _Avatar(author: author, letter: letter),
+              Builder(builder: (ctx) {
+                final curated = curatedModels.cast<CuratedModel?>().firstWhere(
+                  (m) => m!.hfRepoId == conversation.modelId,
+                  orElse: () => null,
+                );
+                return curated != null
+                    ? Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: Color(curated.iconColor).withValues(alpha: 0.12),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Center(
+                          child: HugeIcon(
+                            icon: curated.icon,
+                            color: Color(curated.iconColor),
+                            size: 20,
+                          ),
+                        ),
+                      )
+                    : _Avatar(author: author, letter: letter);
+              }),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

@@ -268,7 +268,16 @@ class SettingsState extends ChangeNotifier {
 
   Future<void> save() => _save();
 
-  Future<void> clearCache() async {}
+  Future<void> clearCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('kv_bytes_per_token');
+    } catch (_) {}
+    try {
+      final dir = Directory('${(await BudStorage.budDir).path}/model_configs');
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {}
+  }
 
   bool get isValidLocale =>
       kSupportedLocales.any((l) => l.$2 == languageCode);
