@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_llama/flutter_llama.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../state/settings_state.dart';
@@ -85,10 +86,18 @@ class LlmService {
     bool useMlock         = settings.useMemoryLock;
     int maxBatch          = contextSize;
 
+    // Thread auto-tune: if cpuThreads is left at the default 4 we replace
+    // it with cores−2 clamped to [2, 6]. Leaves cores for the UI thread and
+    // OS while still saturating the inference backend on M-series chips.
+    int nThreads = settings.cpuThreads.toInt();
+
     if (Platform.isIOS) {
       try {
         final caps     = await _llama.getDeviceCapabilities();
         final totalRam = caps.totalRamBytes;
+        if (settings.cpuThreads.toInt() == 4 && caps.cpuCount > 0) {
+          nThreads = (caps.cpuCount - 2).clamp(2, 6);
+        }
 
         if (totalRam > 0) {
           final tier = _tier(totalRam);
@@ -162,7 +171,7 @@ class LlmService {
 
     final config = LlamaConfig(
       modelPath:         modelPath,
-      nThreads:          settings.cpuThreads.toInt(),
+      nThreads:          nThreads,
       nGpuLayers:        nGpuLayers,
       contextSize:       contextSize,
       batchSize:         settings.batchSize.toInt().clamp(1, maxBatch),
@@ -193,8 +202,36 @@ class LlmService {
       _actualContextSize      = contextSize;
       _actualKeyCacheType     = keyCacheType;
       await _postLoadCache(keyCacheType, valueCacheType);
+      debugPrint(
+        '[llm] loaded path=${modelPath.split('/').last} '
+        'ctx=$_contextSize threads=$nThreads gpu_layers=$nGpuLayers '
+        'backend=$_actualComputeBackend flash_attn=$flashAttn '
+        'kv=$keyCacheType/$valueCacheType max_tokens=$_maxTokens',
+      );
     }
     return success;
+  }
+
+  /// Verifies the loaded model can actually generate. Runs a 3-token completion
+  /// against a trivial prompt; if it never yields a token we treat the load as
+  /// unhealthy and the caller can prompt re-download. Cheap (< 1s on Metal).
+  Future<bool> healthCheck() async {
+    if (!_loaded) return false;
+    try {
+      final stream = _llama.generateStream(const GenerationParams(
+        prompt: 'Hi', maxTokens: 3, temperature: 0.7, topP: 0.95,
+        topK: 40, repeatPenalty: 1.0,
+      ));
+      var got = false;
+      await for (final tok in stream) {
+        if (tok.isNotEmpty) { got = true; break; }
+      }
+      try { await _llama.stopGeneration(); } catch (_) {}
+      return got;
+    } catch (e) {
+      debugPrint('[llm] healthCheck failed: $e');
+      return false;
+    }
   }
 
 

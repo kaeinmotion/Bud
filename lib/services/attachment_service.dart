@@ -20,10 +20,22 @@ class AttachmentService {
     if (xf == null) return null;
     // Stat the file for size; never load bytes into Dart heap.
     final fileSize = await File(xf.path).length();
+
+    // Run OCR at pick-time. Native side downscales to 800px and runs Vision
+    // on its own queue. Doing it here (LLM typically idle) avoids the
+    // Vision-model + LLM concurrent residency that caused jetsam kills when
+    // OCR ran inside sendMessage.
+    String? extractedText;
+    try {
+      final ocr = await ocrImage(xf.path);
+      if (ocr != null && ocr.trim().isNotEmpty) extractedText = ocr;
+    } catch (_) {}
+
     return Attachment(
       kind: AttachmentKind.image,
       fileName: p.basename(xf.path),
       filePath: xf.path,
+      extractedText: extractedText,
       fileSize: fileSize,
     );
   }

@@ -16,6 +16,7 @@ import 'package:hugeicons/hugeicons.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:provider/provider.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:cunning_document_scanner/cunning_document_scanner.dart';
@@ -573,6 +574,10 @@ class _InputBarState extends State<_InputBar> {
   // Audio classifier mode
   bool _classifying = false;
 
+  // Watchdog: if listen() never reaches a result/status callback, force-reset
+  // so the mic button doesn't stay stuck in "listening" forever.
+  Timer? _voiceWatchdog;
+
   @override
   void initState() {
     super.initState();
@@ -594,9 +599,32 @@ class _InputBarState extends State<_InputBar> {
   void dispose() {
     widget.controller.removeListener(_onTextChanged);
     _chatState?.removeListener(_onChatStateChanged);
+    _voiceWatchdog?.cancel();
     _stt?.stop();
     _tts?.stop();
     super.dispose();
+  }
+
+  void _resetVoiceState() {
+    if (!mounted) return;
+    _voiceWatchdog?.cancel();
+    setState(() {
+      _voiceListening = false;
+      _listening = false;
+    });
+  }
+
+  void _armVoiceWatchdog() {
+    _voiceWatchdog?.cancel();
+    _voiceWatchdog = Timer(const Duration(seconds: 30), () {
+      if (!mounted) return;
+      // listen() promised to fire results/status but didn't — recover.
+      _stt?.stop();
+      _resetVoiceState();
+      if (mounted) {
+        BudToast.show(context, 'Voice timed out, tap to retry', isError: true);
+      }
+    });
   }
 
   void _onTextChanged() {
@@ -615,13 +643,34 @@ class _InputBarState extends State<_InputBar> {
 
   Future<void> _ensureStt() async {
     if (_stt != null) return;
+    // Explicit mic permission gate — speech_to_text infers this internally
+    // but failures aren't surfaced clearly, leaving _voiceListening stuck.
+    final perm = await Permission.microphone.request();
+    if (!perm.isGranted) {
+      if (mounted) {
+        setState(() => _sttAvailable = false);
+        BudToast.show(
+          context,
+          'Microphone permission needed for voice mode',
+          isError: true,
+        );
+      }
+      return;
+    }
     _stt = SpeechToText();
     final ok = await _stt!.initialize(
-      onError: (_) {
-        if (mounted) setState(() => _sttAvailable = false);
+      onError: (e) {
+        debugPrint('[stt] error: $e');
+        if (!mounted) return;
+        _resetVoiceState();
+        setState(() => _sttAvailable = false);
       },
       onStatus: (status) {
-        if (status == 'notListening' && _voiceMode && _voiceListening && mounted) {
+        debugPrint('[stt] status: $status');
+        if (status != 'notListening') return;
+        _voiceWatchdog?.cancel();
+        if (_listening && mounted) setState(() => _listening = false);
+        if (_voiceMode && _voiceListening && mounted) {
           setState(() => _voiceListening = false);
           // finalResult may never fire on some iOS versions — send whatever was heard.
           if (_lastInterimWords.isNotEmpty && !_pendingVoiceResponse) {
@@ -685,31 +734,41 @@ class _InputBarState extends State<_InputBar> {
   Future<void> _startVoiceListen() async {
     if (!_voiceMode || !mounted) return;
     await _ensureStt();
-    if (!_sttAvailable || !_voiceMode) return;
+    if (!_sttAvailable || !_voiceMode || _stt == null) return;
     _lastInterimWords = '';
     setState(() => _voiceListening = true);
-    await _stt!.listen(
-      onResult: (r) {
-        if (!_voiceMode || !mounted) return;
-        // Track all recognized words — finalResult may never fire on some iOS versions.
-        if (r.recognizedWords.isNotEmpty) {
-          _lastInterimWords = r.recognizedWords;
-        }
-        if (r.finalResult && r.recognizedWords.isNotEmpty) {
-          _lastInterimWords = '';
-          widget.controller.text = r.recognizedWords;
-          widget.controller.selection =
-              TextSelection.collapsed(offset: widget.controller.text.length);
-          setState(() {
-            _voiceListening = false;
-            _pendingVoiceResponse = true;
-          });
-          widget.onSend();
-        }
-      },
-      listenFor: const Duration(seconds: 60),
-      pauseFor: const Duration(seconds: 3),
-    );
+    _armVoiceWatchdog();
+    try {
+      await _stt!.listen(
+        onResult: (r) {
+          if (!_voiceMode || !mounted) return;
+          _voiceWatchdog?.cancel();
+          // Track all recognized words — finalResult may never fire on some iOS versions.
+          if (r.recognizedWords.isNotEmpty) {
+            _lastInterimWords = r.recognizedWords;
+          }
+          if (r.finalResult && r.recognizedWords.isNotEmpty) {
+            _lastInterimWords = '';
+            widget.controller.text = r.recognizedWords;
+            widget.controller.selection =
+                TextSelection.collapsed(offset: widget.controller.text.length);
+            setState(() {
+              _voiceListening = false;
+              _pendingVoiceResponse = true;
+            });
+            widget.onSend();
+          }
+        },
+        listenFor: const Duration(seconds: 60),
+        pauseFor: const Duration(seconds: 3),
+      );
+    } catch (e) {
+      debugPrint('[stt] listen() threw: $e');
+      _resetVoiceState();
+      if (mounted) {
+        BudToast.show(context, 'Voice unavailable, tap to retry', isError: true);
+      }
+    }
   }
 
   Future<void> _toggleVoiceMode() async {
@@ -730,21 +789,31 @@ class _InputBarState extends State<_InputBar> {
 
   Future<void> _startDictation() async {
     await _ensureStt();
-    if (!_sttAvailable || _listening) return;
+    if (!_sttAvailable || _listening || _stt == null) return;
     final prev = widget.controller.text;
     setState(() => _listening = true);
-    await _stt!.listen(
-      onResult: (r) {
-        if (r.recognizedWords.isNotEmpty) {
-          widget.controller.text =
-              prev.isEmpty ? r.recognizedWords : '$prev ${r.recognizedWords}';
-          widget.controller.selection =
-              TextSelection.collapsed(offset: widget.controller.text.length);
-        }
-      },
-      listenFor: const Duration(seconds: 30),
-      pauseFor: const Duration(seconds: 3),
-    );
+    _armVoiceWatchdog();
+    try {
+      await _stt!.listen(
+        onResult: (r) {
+          _voiceWatchdog?.cancel();
+          if (r.recognizedWords.isNotEmpty) {
+            widget.controller.text =
+                prev.isEmpty ? r.recognizedWords : '$prev ${r.recognizedWords}';
+            widget.controller.selection =
+                TextSelection.collapsed(offset: widget.controller.text.length);
+          }
+        },
+        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 3),
+      );
+    } catch (e) {
+      debugPrint('[stt] dictation listen() threw: $e');
+      _resetVoiceState();
+      if (mounted) {
+        BudToast.show(context, 'Mic unavailable, tap to retry', isError: true);
+      }
+    }
   }
 
   Future<void> _stopDictation() async {
@@ -829,7 +898,7 @@ class _InputBarState extends State<_InputBar> {
           child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               decoration: BoxDecoration(
-                color: c.surfaceHigh.withValues(alpha: 0.9),
+                color: c.surfaceHigh,
                 borderRadius: BorderRadius.circular(26),
                 border: Border.all(
                   color: borderActive ? BudsColors.primary : c.border,
@@ -986,7 +1055,7 @@ class _InputBarState extends State<_InputBar> {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               decoration: BoxDecoration(
-                color: c.surfaceHigh.withValues(alpha: 0.9),
+                color: c.surfaceHigh,
                 borderRadius: BorderRadius.circular(26),
                 border: Border.all(
                   color: borderActive ? BudsColors.primary : c.border,

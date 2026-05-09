@@ -51,7 +51,7 @@ class ConversationStore {
     final dir = await getDatabasesPath();
     return openDatabase(
       p.join(dir, 'bud_conversations.db'),
-      version: 2,
+      version: 3,
       onCreate: _create,
       onUpgrade: _upgrade,
       onOpen: (db) async {
@@ -72,13 +72,15 @@ class ConversationStore {
   static Future<void> _create(Database db, int _) async {
     await db.execute('''
       CREATE TABLE conversations(
-        id         TEXT    PRIMARY KEY,
-        title      TEXT    NOT NULL,
-        preview    TEXT,
-        model_id   TEXT,
-        msg_count  INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        id              TEXT    PRIMARY KEY,
+        title           TEXT    NOT NULL,
+        preview         TEXT,
+        model_id        TEXT,
+        msg_count       INTEGER NOT NULL DEFAULT 0,
+        rolling_summary TEXT,
+        summary_seq     INTEGER NOT NULL DEFAULT 0,
+        created_at      INTEGER NOT NULL,
+        updated_at      INTEGER NOT NULL
       )
     ''');
     await db.execute('''
@@ -97,7 +99,7 @@ class ConversationStore {
         'CREATE INDEX idx_conv_time ON conversations(updated_at DESC)');
   }
 
-  static Future<void> _upgrade(Database db, int oldV, int _) async {
+  static Future<void> _upgrade(Database db, int oldV, int newV) async {
     if (oldV < 2) {
       // Add preview + msg_count columns and backfill from messages.
       await db.execute('ALTER TABLE conversations ADD COLUMN preview TEXT');
@@ -127,6 +129,53 @@ class ConversationStore {
         );
       }
     }
+    if (oldV < 3) {
+      // rolling_summary holds the LLM-generated summary of messages that
+      // fell out of the prompt window. summary_seq tracks the highest msg seq
+      // already folded into it so we don't double-summarize.
+      await db.execute(
+          'ALTER TABLE conversations ADD COLUMN rolling_summary TEXT');
+      await db.execute(
+          'ALTER TABLE conversations ADD COLUMN summary_seq INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+
+  /// Read just the rolling summary + summary_seq for one conversation.
+  static Future<({String? summary, int summarySeq})> loadSummaryState(
+      String convId) async {
+    final db = await _database;
+    final rows = await db.query(
+      'conversations',
+      columns: ['rolling_summary', 'summary_seq'],
+      where: 'id = ?',
+      whereArgs: [convId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return (summary: null, summarySeq: 0);
+    return (
+      summary: rows.first['rolling_summary'] as String?,
+      summarySeq: (rows.first['summary_seq'] as int?) ?? 0,
+    );
+  }
+
+  /// Persist a fresh rolling summary. No-op if the conversation row doesn't
+  /// exist yet — the next appendMessages call will create it.
+  static Future<void> saveSummary({
+    required String convId,
+    required String summary,
+    required int summarySeq,
+  }) async {
+    final db = await _database;
+    await db.update(
+      'conversations',
+      {
+        'rolling_summary': summary,
+        'summary_seq': summarySeq,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: 'id = ?',
+      whereArgs: [convId],
+    );
   }
 
   // ── One-time migration from old JSON flat file ────────────────────────

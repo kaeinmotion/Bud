@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/attachment.dart';
 import '../models/bud_persona.dart';
 import '../services/audio_classifier_service.dart';
+import '../services/context_compactor.dart';
 import '../services/conversation_store.dart';
 import '../services/core_ml_service.dart';
 import '../services/intent_prefetcher.dart';
@@ -120,6 +121,12 @@ class ChatState extends ChangeNotifier {
   // Opt-5: unmodifiable messages view cache
   List<ChatMessage>? _messagesView;
 
+  // Tier-2 long context: LLM-generated rolling summary of messages that have
+  // dropped out of the prompt window. Persisted in conversation row.
+  String? _rollingSummary;
+  int _summarySeq = 0; // highest message index already folded into the summary
+  bool _summarizing = false;
+
   final streamingContent = ValueNotifier<String>('');
   final toolStatus = ValueNotifier<String?>(null);
   bool _stopRequested = false;
@@ -193,6 +200,9 @@ class ChatState extends ChangeNotifier {
     _activeConversationId = id;
     _activeConversationCreatedAt = summary.createdAt;
     _lastSavedMsgCount = msgs.length; // all existing messages are already saved
+    final ss = await ConversationStore.loadSummaryState(id);
+    _rollingSummary = ss.summary;
+    _summarySeq = ss.summarySeq;
   }
 
   void addClassificationResult(List<ClassificationResult> results, {String? source}) {
@@ -267,15 +277,14 @@ class ChatState extends ChangeNotifier {
           final bytes = await File(attachment.filePath).readAsBytes();
           imageBase64 = base64Encode(bytes);
         } else {
-          // For scanned documents, OCR was run at scan time and stored in
-          // extractedText. For camera/gallery photos, the local LLM is
-          // text-only and cannot see images — running OCR here for regular
-          // photos loads Vision's recognition model (~75 MB) alongside the
-          // LLM and causes OOM crashes on low-RAM devices.
+          // OCR runs at pick-time (see AttachmentService.pickImage / Scan
+          // handler). The local LLM is text-only; if OCR found nothing we
+          // tell the model the image had no readable text rather than asking
+          // the user to describe it.
           final ocr = attachment.extractedText?.trim() ?? '';
           contextText = ocr.isNotEmpty
-              ? '[Scanned document]\n$ocr'
-              : '[Image attached. This model cannot view images. Ask the user to describe what they want you to know about it.]';
+              ? '[Image: ${attachment.fileName}]\n$ocr\n[End of image text]'
+              : '[Image: ${attachment.fileName} — no readable text detected. Ask the user what they want to know about it.]';
         }
       }
     }
@@ -637,27 +646,60 @@ class ChatState extends ChangeNotifier {
     return '${text.substring(0, contextChars)}\n[Truncated]';
   }
 
-  // Build a condensed representation of dropped messages to preserve context
-  // across the token budget boundary. Keeps the most recent dropped messages
-  // within a 400-char budget so the model has a rough summary of earlier history.
-  static String? _condensedHistory(List<ChatMessage> dropped) {
-    if (dropped.isEmpty) return null;
-    const maxChars = 400;
-    final lines = <String>[];
-    int chars = 0;
-    for (int i = dropped.length - 1; i >= 0; i--) {
-      final msg = dropped[i];
-      if (msg.content.isEmpty) continue;
-      final prefix = msg.role == MessageRole.user ? 'User' : 'AI';
-      final text = msg.content.length > 80
-          ? '${msg.content.substring(0, 80)}...'
-          : msg.content;
-      final line = '$prefix: $text';
-      if (chars + line.length + 1 > maxChars) break;
-      lines.insert(0, line);
-      chars += line.length + 1;
+  // Tiered compaction of dropped messages. Tier 1 (extractive, fast) is used
+  // until the dropped count crosses ContextCompactor.llmTierThreshold, after
+  // which we fold the prefix into a persisted LLM-driven rolling summary
+  // (computed off the critical path) and use the summary as the preamble.
+  String? _compactDropped(List<ChatMessage> dropped) {
+    if (dropped.isEmpty) return _rollingSummary;
+    if (_rollingSummary != null && _rollingSummary!.isNotEmpty) {
+      // Anything not yet folded into the summary is still summarised
+      // extractively so we don't lose the bridge between summary and window.
+      final unfolded = dropped.length > _summarySeq
+          ? dropped.sublist(_summarySeq)
+          : const <ChatMessage>[];
+      final ext = ContextCompactor.condense(unfolded);
+      return ext == null
+          ? _rollingSummary
+          : '${_rollingSummary!}\n[Recent earlier turns]:\n$ext';
     }
-    return lines.isEmpty ? null : lines.join('\n');
+    return ContextCompactor.condense(dropped);
+  }
+
+  /// Kick off background summarisation when enough messages have dropped
+  /// out of the prompt window. Runs at most once per send and never blocks
+  /// the user — failures are silently absorbed and retried next turn.
+  void _maybeUpdateRollingSummary(List<ChatMessage> dropped) {
+    if (_summarizing) return;
+    if (dropped.length < ContextCompactor.llmTierThreshold) return;
+    if (dropped.length <= _summarySeq) return;
+    if (_isGenerating) return; // never run concurrently with a user turn
+    _summarizing = true;
+    Future.microtask(() async {
+      try {
+        final segment = dropped.sublist(_summarySeq);
+        final fresh = await ContextCompactor.summarize(
+          llm: _llmService,
+          dropped: segment,
+          previous: _rollingSummary,
+        );
+        if (fresh == null || fresh.isEmpty) return;
+        _rollingSummary = fresh;
+        _summarySeq = dropped.length;
+        final convId = _activeConversationId;
+        if (convId != null) {
+          await ConversationStore.saveSummary(
+            convId: convId,
+            summary: fresh,
+            summarySeq: _summarySeq,
+          );
+        }
+      } catch (_) {
+        // Best effort — extractive tier covers us until next attempt.
+      } finally {
+        _summarizing = false;
+      }
+    });
   }
 
   String _effectiveSystemPrompt() {
@@ -692,11 +734,13 @@ class ChatState extends ChangeNotifier {
     final keepLast = _llmService.contextSize <= 512 ? 1 : 2;
     final minStart = msgs.length > keepLast ? msgs.length - keepLast : 0;
     final window = msgs.sublist(windowStart.clamp(0, minStart));
-    // When old messages are being dropped, prepend a condensed version so the
-    // model retains the gist of earlier context without consuming full tokens.
-    final condensed = windowStart > 0
-        ? _condensedHistory(msgs.sublist(0, windowStart))
-        : null;
+    // Tiered compaction: extractive bullets always; LLM rolling summary
+    // injected when dropped count crossed ContextCompactor.llmTierThreshold.
+    final dropped = msgs.sublist(0, windowStart);
+    final condensed = _compactDropped(dropped);
+    if (windowStart > 0) {
+      _maybeUpdateRollingSummary(dropped);
+    }
 
     String effectiveContent(ChatMessage msg) => msg.contextText != null
         ? '${msg.contextText}\n\n${msg.content}'
@@ -860,6 +904,8 @@ class ChatState extends ChangeNotifier {
     _activeConversationId = null;
     _activeConversationCreatedAt = null;
     _lastSavedMsgCount = 0;
+    _rollingSummary = null;
+    _summarySeq = 0;
     _error = null;
     notifyListeners();
     SharedPreferences.getInstance()
@@ -875,6 +921,9 @@ class ChatState extends ChangeNotifier {
     _activeConversationId = summary.id;
     _activeConversationCreatedAt = summary.createdAt;
     _lastSavedMsgCount = msgs.length;
+    final ss = await ConversationStore.loadSummaryState(summary.id);
+    _rollingSummary = ss.summary;
+    _summarySeq = ss.summarySeq;
     _error = null;
     notifyListeners();
     SharedPreferences.getInstance()
@@ -890,6 +939,8 @@ class ChatState extends ChangeNotifier {
       _activeConversationId = null;
       _activeConversationCreatedAt = null;
       _lastSavedMsgCount = 0;
+      _rollingSummary = null;
+      _summarySeq = 0;
       SharedPreferences.getInstance()
           .then((p) => p.remove('bud_active_conv_id'));
     }
