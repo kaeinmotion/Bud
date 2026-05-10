@@ -359,7 +359,7 @@ class _BudRow extends StatelessWidget {
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                       color:
-                          isActive ? BudsColors.primary : c.textPrimary,
+                          isActive ? BudsColors.success : c.textPrimary,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -389,7 +389,7 @@ class _BudRow extends StatelessWidget {
     if (isActive) {
       return const HugeIcon(
         icon: HugeIcons.strokeRoundedCheckmarkCircle01,
-        color: BudsColors.primary,
+        color: BudsColors.success,
         size: 20,
       );
     }

@@ -572,7 +572,7 @@ class _ModelCardState extends State<_ModelCard> {
                     const SizedBox(height: 8),
                     const _CompatBanner(
                         message: 'May exceed device RAM',
-                        color: Color(0xFFF39C12)),
+                        color: BudsColors.orangeCoral),
                   ],
                   if (data.isDownloading && data.downloadFraction != null) ...[
                     const SizedBox(height: 12),
@@ -584,7 +584,7 @@ class _ModelCardState extends State<_ModelCard> {
                             child: LinearProgressIndicator(
                               value: data.downloadFraction,
                               backgroundColor: c.border,
-                              color: BudsColors.primary,
+                              color: BudsColors.chipPurple,
                               minHeight: 4,
                             ),
                           ),
@@ -1323,7 +1323,7 @@ class _CuratedDetailsSheetState extends State<_CuratedDetailsSheet> {
                 color: c.surface,
                 borderRadius: BorderRadius.circular(10),
                 border: Border(
-                  left: const BorderSide(color: BudsColors.primary, width: 3),
+                  left: const BorderSide(color: BudsColors.chipPurple, width: 3),
                   top: BorderSide(color: c.border, width: 0.5),
                   right: BorderSide(color: c.border, width: 0.5),
                   bottom: BorderSide(color: c.border, width: 0.5),
@@ -1606,7 +1606,7 @@ class _HfDetailsSheetState extends State<_HfDetailsSheet> {
                                 ),
                                 child: Text(t,
                                     style: GoogleFonts.poppins(
-                                        color: BudsColors.primary,
+                                        color: BudsColors.chipPurple,
                                         fontSize: 10)),
                               ))
                           .toList(),
@@ -1631,7 +1631,7 @@ class _HfDetailsSheetState extends State<_HfDetailsSheet> {
                   color: c.surface,
                   borderRadius: BorderRadius.circular(10),
                   border: Border(
-                    left: const BorderSide(color: BudsColors.primary, width: 3),
+                    left: const BorderSide(color: BudsColors.chipPurple, width: 3),
                     top: BorderSide(color: c.border, width: 0.5),
                     right: BorderSide(color: c.border, width: 0.5),
                     bottom: BorderSide(color: c.border, width: 0.5),
@@ -1645,7 +1645,7 @@ class _HfDetailsSheetState extends State<_HfDetailsSheet> {
                         Text(
                           'Description',
                           style: GoogleFonts.poppins(
-                            color: BudsColors.primary,
+                            color: BudsColors.chipPurple,
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1798,19 +1798,19 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
       (
         label: 'Hugging Face',
         sublabel: 'Search & download',
-        iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedSearch01, color: BudsColors.primary, size: 38) as Widget,
+        iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedSearch01, color: BudsColors.chipPurple, size: 38) as Widget,
         onTap: () { widget.onClose(); _showHfSearch(context); },
       ),
       (
         label: 'Local File',
         sublabel: 'Import .gguf or .zip',
-        iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedFolder01, color: BudsColors.primary, size: 38) as Widget,
+        iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedFolder01, color: BudsColors.coral, size: 38) as Widget,
         onTap: () { widget.onClose(); _pickLocal(context); },
       ),
       (
         label: 'Remote',
         sublabel: 'Connect via IP',
-        iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedServerStack01, color: BudsColors.primary, size: 38) as Widget,
+        iconChild: const HugeIcon(icon: HugeIcons.strokeRoundedServerStack01, color: BudsColors.orangeCoral, size: 38) as Widget,
         onTap: () { widget.onClose(); _showRemote(context); },
       ),
     ];

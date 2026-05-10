@@ -310,12 +310,12 @@ class _BugReportSheetState extends State<_BugReportSheet> {
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: BudsColors.primary.withValues(alpha: 0.1),
+                    color: BudsColors.success.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.check_circle_outline, color: BudsColors.primary),
+                      const Icon(Icons.check_circle_outline, color: BudsColors.success),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text('Report submitted.',
@@ -476,7 +476,7 @@ class _TappableRow extends StatelessWidget {
             if (value != null)
               Text(value!,
                   style: GoogleFonts.poppins(
-                      color: BudsColors.primary, fontSize: 13)),
+                      color: BudsColors.chipPurple, fontSize: 13)),
             const SizedBox(width: 4),
             HugeIcon(
                 icon: HugeIcons.strokeRoundedArrowRight01,

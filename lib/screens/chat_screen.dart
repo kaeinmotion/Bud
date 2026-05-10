@@ -348,7 +348,7 @@ class _InferenceChip extends StatelessWidget {
 
     final isGpu = backend == 'metal';
     final label = isGpu ? 'Metal' : 'CPU';
-    final chipColor = isGpu ? BudsColors.primary : const Color(0xFF6B5BE6);
+    final chipColor = isGpu ? BudsColors.primary : BudsColors.coral;
 
     return GestureDetector(
       onTap: () => _showInfoDrawer(context),
@@ -1212,6 +1212,7 @@ class _InputBarState extends State<_InputBar> {
                     _AttachmentGridOption(
                       icon: HugeIcons.strokeRoundedCamera01,
                       label: 'Camera',
+                      color: BudsColors.coral,
                       onTap: () async {
                         Navigator.pop(context);
                         final a = await AttachmentService.pickImage(fromCamera: true);
@@ -1221,6 +1222,7 @@ class _InputBarState extends State<_InputBar> {
                     _AttachmentGridOption(
                       icon: HugeIcons.strokeRoundedImage01,
                       label: 'Gallery',
+                      color: BudsColors.chipPurple,
                       onTap: () async {
                         Navigator.pop(context);
                         final a = await AttachmentService.pickImage(fromCamera: false);
@@ -1230,6 +1232,7 @@ class _InputBarState extends State<_InputBar> {
                     _AttachmentGridOption(
                       icon: HugeIcons.strokeRoundedFile01,
                       label: 'File',
+                      color: BudsColors.orangeCoral,
                       onTap: () async {
                         Navigator.pop(context);
                         final a = await AttachmentService.pickDocument();
@@ -1239,6 +1242,7 @@ class _InputBarState extends State<_InputBar> {
                     _AttachmentGridOption(
                       icon: HugeIcons.strokeRoundedScan,
                       label: 'Scan',
+                      color: BudsColors.success,
                       onTap: () async {
                         final onChanged = widget.onAttachmentChanged;
                         final ctx = context;
@@ -1707,7 +1711,7 @@ class _AssistantText extends StatelessWidget {
       // Blockquote — left rule in primary color, muted italic text
       blockquoteDecoration: BoxDecoration(
         color: c.surfaceHigh,
-        border: Border(left: BorderSide(color: BudsColors.primaryMuted, width: 3)),
+        border: Border(left: BorderSide(color: BudsColors.chipPurpleLight, width: 3)),
         borderRadius: const BorderRadius.only(
           topRight: Radius.circular(4),
           bottomRight: Radius.circular(4),
@@ -1937,14 +1941,14 @@ class _TtsSpeakerState extends State<_TtsSpeaker> {
                 : c.surfaceHigh,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
-              color: _speaking ? BudsColors.primary : c.border,
+              color: _speaking ? BudsColors.orangeCoral : c.border,
             ),
           ),
           child: HugeIcon(
             icon: _speaking
                 ? HugeIcons.strokeRoundedStop
                 : HugeIcons.strokeRoundedVolumeHigh,
-            color: _speaking ? BudsColors.primary : c.textMuted,
+            color: _speaking ? BudsColors.orangeCoral : c.textMuted,
             size: 14,
           ),
         ),
@@ -2240,17 +2244,19 @@ class _AttachmentChip extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
         ),
         child: const Icon(Icons.insert_drive_file_outlined,
-            color: BudsColors.primary, size: 24),
+            color: BudsColors.orangeCoral, size: 24),
       );
 }
 
 class _AttachmentGridOption extends StatelessWidget {
   final List<List<dynamic>> icon;
   final String label;
+  final Color color;
   final VoidCallback onTap;
   const _AttachmentGridOption({
     required this.icon,
     required this.label,
+    required this.color,
     required this.onTap,
   });
 
@@ -2263,7 +2269,7 @@ class _AttachmentGridOption extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          HugeIcon(icon: icon, color: BudsColors.primary, size: 40),
+          HugeIcon(icon: icon, color: color, size: 40),
           const SizedBox(height: 10),
           Text(
             label,
