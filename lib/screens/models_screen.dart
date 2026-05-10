@@ -1769,13 +1769,6 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
               decoration: BoxDecoration(
                 color: widget.isOpen ? c.surfaceHigh : BudsColors.primary,
                 borderRadius: BorderRadius.circular(18),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.3),
-                    blurRadius: 12,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
                 border: widget.isOpen
                     ? Border.all(color: c.border, width: 1.5)
                     : null,
@@ -2040,13 +2033,6 @@ class _FabItemState extends State<_FabItem>
                 color: c.surfaceHigh,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: c.border, width: 1),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.28),
-                    blurRadius: 20,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,

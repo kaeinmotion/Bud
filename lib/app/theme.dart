@@ -110,9 +110,9 @@ class BudsTheme {
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: BudsColors.primary,
-        inactiveTrackColor: c.border,
+        inactiveTrackColor: BudsColors.sliderTrack,
         thumbColor: BudsColors.primary,
-        overlayColor: BudsColors.primary.withValues(alpha: 0.2),
+        overlayColor: BudsColors.primary.withValues(alpha: 0.18),
         trackHeight: 3,
       ),
     );

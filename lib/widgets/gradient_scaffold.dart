@@ -93,8 +93,8 @@ class _GradientScaffoldState extends State<GradientScaffold>
                   right: -140,
                   child: _GradientOrb(
                     color: isDark
-                        ? const Color(0xFF3B2A7A)
-                        : const Color(0xFF7EB3F8),
+                        ? BudsColors.chipPurple
+                        : BudsColors.screenLavenderBright,
                     opacity: isDark ? 0.45 : 0.35,
                   ),
                 ),
@@ -194,13 +194,6 @@ class _GeneratingReturnBanner extends StatelessWidget {
         decoration: BoxDecoration(
           color: BudsColors.primary,
           borderRadius: BorderRadius.circular(24),
-          boxShadow: [
-            BoxShadow(
-              color: BudsColors.primary.withValues(alpha: 0.35),
-              blurRadius: 16,
-              offset: const Offset(0, 4),
-            ),
-          ],
         ),
         child: Text(
           'Go back to chat',

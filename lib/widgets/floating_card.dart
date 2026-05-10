@@ -27,14 +27,7 @@ class FloatingCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: color ?? c.surface,
         borderRadius: BorderRadius.circular(radius),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.15),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-        border: Border.all(color: c.border, width: 0.5),
+        border: Border.all(color: c.border, width: 0.8),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(radius),

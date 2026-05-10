@@ -226,13 +226,6 @@ class _OfflineViewState extends State<_OfflineView>
                       : const Color(0xFFF0F0F8),
                   borderRadius: const BorderRadius.vertical(
                       bottom: Radius.circular(18)),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.18),
-                      blurRadius: 20,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
                 ),
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
                 child: Row(

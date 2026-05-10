@@ -904,13 +904,6 @@ class _InputBarState extends State<_InputBar> {
                   color: borderActive ? BudsColors.primary : c.border,
                   width: borderActive ? 1.5 : 0.8,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 20,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
               ),
               child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1061,13 +1054,6 @@ class _InputBarState extends State<_InputBar> {
                   color: borderActive ? BudsColors.primary : c.border,
                   width: borderActive ? 1.5 : 0.8,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 20,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1524,13 +1510,6 @@ class _UserBubble extends StatelessWidget {
             bottomLeft: Radius.circular(20),
             bottomRight: Radius.circular(4),
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.15),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
         ),
         child: ClipRRect(
           borderRadius: const BorderRadius.only(
