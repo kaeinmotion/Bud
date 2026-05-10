@@ -401,7 +401,7 @@ class ModelsState extends ChangeNotifier {
           // Delete it so the next load recomputes fresh from hardware caps.
           await ModelConfigService.delete(model.filename);
           _error =
-              'Could not load model. Cached config was reset — tap Load to try again. '
+              'Could not load model. Cached config was reset. Tap Load to try again. '
               'If it still fails, try a smaller quantization or reduce GPU layers in Settings.';
         }
       }

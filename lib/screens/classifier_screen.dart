@@ -125,7 +125,7 @@ class _ClassifierScreenState extends State<ClassifierScreen>
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
-                '${_seconds}s — tap to stop',
+                '${_seconds}s, tap to stop',
                 style: GoogleFonts.poppins(
                   color: colors.textMuted,
                   fontSize: 13,
