@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 class ModelConfig {
+  static const currentSchemaVersion = 3;
+
   final String computeBackend;
   final int gpuLayers;
   final int contextSize;
@@ -75,6 +77,7 @@ class ModelConfig {
     'memoryMapping':     memoryMapping,
     'deviceRamBytes':    deviceRamBytes,
     'configuredAt':      configuredAt.toIso8601String(),
+    'schemaVersion':     currentSchemaVersion,
   };
 
   factory ModelConfig.fromJson(Map<String, dynamic> j) => ModelConfig(
@@ -96,6 +99,22 @@ class ModelConfig {
   static ModelConfig? tryFromJson(String source) {
     try {
       return ModelConfig.fromJson(jsonDecode(source) as Map<String, dynamic>);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Map<String, dynamic>? tryDecode(String source) {
+    try {
+      return jsonDecode(source) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static ModelConfig? tryFromMap(Map<String, dynamic> source) {
+    try {
+      return ModelConfig.fromJson(source);
     } catch (_) {
       return null;
     }

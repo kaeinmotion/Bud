@@ -52,6 +52,7 @@ static bool    g_should_stop       = false;
 static bool    g_generation_active = false;
 static int32_t g_tokens_remaining  = 0;
 static int32_t g_n_keep            = 0;   // prompt token count — never evict these
+static int32_t g_last_stop_reason  = 0;   // 0=normal, 1=memory, 2=decode, 3=cancel
 
 // KV prefix reuse: store last full turn's tokens so the unchanged system-prompt
 // prefix can be skipped on the next call (saves re-decoding ~100-300 tokens).
@@ -107,6 +108,23 @@ static bool check_stop_strings(const std::string& piece) {
         if (g_stop_buf.find(s) != std::string::npos) return true;
     }
     return false;
+}
+
+static int32_t safe_prompt_token_budget(int32_t max_tokens) {
+    if (!g_context) return 0;
+    const int32_t n_ctx = (int32_t)llama_n_ctx(g_context);
+    const int32_t response_reserve = std::min(std::max(max_tokens, 16), n_ctx / 3);
+    return std::max((int32_t)32, n_ctx - response_reserve - 8);
+}
+
+static void trim_prompt_tokens_to_fit(std::vector<llama_token>& tokens, int32_t max_tokens) {
+    const int32_t budget = safe_prompt_token_budget(max_tokens);
+    if (budget > 0 && (int32_t)tokens.size() > budget) {
+        const size_t drop = tokens.size() - (size_t)budget;
+        tokens.erase(tokens.begin(), tokens.begin() + (long)drop);
+        g_kv_valid = false;
+        LOGW("Prompt tokens exceeded context budget; dropped oldest %zu tokens", drop);
+    }
 }
 
 // Build sampler chain from generation parameters.
@@ -308,6 +326,23 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerate(
 
     LOGI("Generate (blocking): prompt_len=%zu", prompt_text.size());
 
+    {
+        size_t avail = android_available_bytes();
+        if (avail < kMemWarn && g_context) {
+            LOGW("Low memory before blocking decode (%.1f MB); clearing KV",
+                 (double)avail / (1024 * 1024));
+            llama_memory_clear(llama_get_memory(g_context), true);
+            g_prev_full_tokens.clear();
+            g_kv_valid = false;
+            avail = android_available_bytes();
+        }
+        if (avail < kMemAbort) {
+            LOGE("Memory critical before blocking decode (%.1f MB); aborting",
+                 (double)avail / (1024 * 1024));
+            return nullptr;
+        }
+    }
+
     const int n_prompt = -llama_tokenize(
         g_vocab, prompt_text.c_str(), (int32_t)prompt_text.size(),
         nullptr, 0, true, true);
@@ -318,6 +353,7 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerate(
         LOGE("Tokenize failed");
         return nullptr;
     }
+    trim_prompt_tokens_to_fit(prompt_tokens, max_tokens);
 
     llama_batch batch = llama_batch_get_one(prompt_tokens.data(), (int32_t)prompt_tokens.size());
     if (llama_decode(g_context, batch) != 0) {
@@ -381,7 +417,7 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerate(
 // ---------------------------------------------------------------------------
 // nativeGenerateStreamInit — KV prefix reuse + prompt decode only
 // ---------------------------------------------------------------------------
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamInit(
     JNIEnv* env, jobject /*thiz*/,
     jstring  prompt,
@@ -403,13 +439,14 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamInit(
 
     if (!g_model || !g_context || !g_vocab) {
         LOGE("Model not loaded");
-        return;
+        return JNI_FALSE;
     }
 
     g_should_stop       = false;
     g_generation_active = false;
     g_tokens_remaining  = 0;
     g_n_keep            = 0;
+    g_last_stop_reason  = 0;
     g_stop_buf.clear();
     g_last_token_ns     = 0.0;
     g_tokens_per_sec    = 0.0;
@@ -418,6 +455,24 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamInit(
     const char* prompt_str = env->GetStringUTFChars(prompt, nullptr);
     std::string prompt_text(prompt_str);
     env->ReleaseStringUTFChars(prompt, prompt_str);
+
+    {
+        size_t avail = android_available_bytes();
+        if (avail < kMemWarn && g_context) {
+            LOGW("Low memory before prompt decode (%.1f MB); clearing KV",
+                 (double)avail / (1024 * 1024));
+            llama_memory_clear(llama_get_memory(g_context), true);
+            g_prev_full_tokens.clear();
+            g_kv_valid = false;
+            avail = android_available_bytes();
+        }
+        if (avail < kMemAbort) {
+            LOGE("Memory critical before prompt decode (%.1f MB); aborting",
+                 (double)avail / (1024 * 1024));
+            g_last_stop_reason = 1;
+            return JNI_FALSE;
+        }
+    }
 
     // Tokenize
     const int n = -llama_tokenize(
@@ -429,8 +484,10 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamInit(
                        true, true) < 0) {
         LOGE("Tokenize failed");
         g_kv_valid = false;
-        return;
+        g_last_stop_reason = 2;
+        return JNI_FALSE;
     }
+    trim_prompt_tokens_to_fit(prompt_tokens, max_tokens);
 
     // KV prefix reuse: find how many leading tokens match the previous full turn.
     // Skip re-decoding the matching prefix — the KV cache already has those states.
@@ -451,7 +508,11 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamInit(
     }
 
     // Decode only the new suffix (or the full prompt if no reuse)
-    if (g_should_stop) { g_kv_valid = false; return; }
+    if (g_should_stop) {
+        g_kv_valid = false;
+        g_last_stop_reason = 3;
+        return JNI_FALSE;
+    }
 
     int32_t decode_start = reuse_len;
     int32_t decode_count = (int32_t)prompt_tokens.size() - decode_start;
@@ -461,7 +522,8 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamInit(
         if (llama_decode(g_context, batch) != 0) {
             LOGE("Prompt decode failed (suffix decode_count=%d)", decode_count);
             g_kv_valid = false;
-            return;
+            g_last_stop_reason = 2;
+            return JNI_FALSE;
         }
     }
 
@@ -479,6 +541,7 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamInit(
 
     LOGI("StreamInit OK — prompt=%d tokens (reused=%d), max=%d",
          g_n_keep, reuse_len, max_tokens);
+    return JNI_TRUE;
 }
 
 // ---------------------------------------------------------------------------
@@ -491,6 +554,7 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamNext(
     std::lock_guard<std::mutex> lock(g_mutex);
 
     if (!g_generation_active || g_should_stop || g_tokens_remaining <= 0) {
+        if (g_should_stop) g_last_stop_reason = 3;
         g_generation_active = false;
         return nullptr;
     }
@@ -503,6 +567,7 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamNext(
             LOGE("Memory critical (%.1f MB) — aborting", (double)avail / (1024*1024));
             g_generation_active = false;
             g_kv_valid = false;
+            g_last_stop_reason = 1;
             return nullptr;
         }
         if (avail < kMemWarn) {
@@ -511,6 +576,7 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamNext(
             llama_memory_clear(llama_get_memory(g_context), true);
             g_kv_valid = false;
             g_generation_active = false;
+            g_last_stop_reason = 1;
             return nullptr;
         }
     }
@@ -572,6 +638,7 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamNext(
         LOGE("Decode failed in StreamNext");
         g_generation_active = false;
         g_kv_valid = false;
+        g_last_stop_reason = 2;
         return nullptr;
     }
 
@@ -582,6 +649,13 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGenerateStreamNext(
     }
 
     return env->NewStringUTF(piece_str.c_str());
+}
+
+JNIEXPORT jint JNICALL
+Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGetLastStopReason(
+    JNIEnv* /*env*/, jobject /*thiz*/
+) {
+    return (jint)g_last_stop_reason;
 }
 
 // ---------------------------------------------------------------------------
@@ -605,6 +679,78 @@ Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGetTokensPerSec(
     JNIEnv* /*env*/, jobject /*thiz*/
 ) {
     return (jdouble)g_tokens_per_sec;
+}
+
+JNIEXPORT jint JNICALL
+Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeCountTokens(
+    JNIEnv* env, jobject /*thiz*/, jstring prompt
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_vocab || !prompt) return 0;
+    const char* prompt_str = env->GetStringUTFChars(prompt, nullptr);
+    const int n = -llama_tokenize(g_vocab, prompt_str, (int32_t)strlen(prompt_str),
+                                  nullptr, 0, true, true);
+    env->ReleaseStringUTFChars(prompt, prompt_str);
+    return n > 0 ? (jint)n : 0;
+}
+
+JNIEXPORT jlong JNICALL
+Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGetAvailableMemory(
+    JNIEnv* /*env*/, jobject /*thiz*/
+) {
+    size_t avail = android_available_bytes();
+    return avail == SIZE_MAX ? 0 : (jlong)avail;
+}
+
+JNIEXPORT void JNICALL
+Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeClearKvCache(
+    JNIEnv* /*env*/, jobject /*thiz*/
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_context) return;
+    llama_memory_clear(llama_get_memory(g_context), true);
+    g_prev_full_tokens.clear();
+    g_kv_valid = false;
+    LOGI("KV cache cleared");
+}
+
+JNIEXPORT jfloat JNICALL
+Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGetContextFill(
+    JNIEnv* /*env*/, jobject /*thiz*/
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_context) return 0.0f;
+    llama_memory_t mem = llama_get_memory(g_context);
+    llama_pos pos_max = llama_memory_seq_pos_max(mem, 0);
+    int32_t ctx_size = (int32_t)llama_n_ctx(g_context);
+    return ctx_size > 0 ? (jfloat)pos_max / (jfloat)ctx_size : 0.0f;
+}
+
+static float kv_bytes_per_element(int32_t t) {
+    switch (t) {
+        case 0: return 4.0f;           // F32
+        case 1: return 2.0f;           // F16
+        case 2: case 3: return 0.5f;   // Q4_0, Q4_1
+        case 6: case 7: return 0.625f; // Q5_0, Q5_1
+        case 8: return 1.0f;           // Q8_0
+        default: return 2.0f;
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_net_nativemind_flutter_1llama_FlutterLlamaPlugin_nativeGetKvBytesPerToken(
+    JNIEnv* /*env*/, jobject /*thiz*/, jint key_type, jint value_type
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_model) return 512LL * 1024LL;
+    int n_layers  = llama_model_n_layer(g_model);
+    int n_kv_head = llama_model_n_head_kv(g_model);
+    int n_head    = llama_model_n_head(g_model);
+    int n_embd    = llama_model_n_embd(g_model);
+    int head_dim  = n_head > 0 ? n_embd / n_head : 128;
+    const float bytes = (float)(n_layers * n_kv_head * head_dim) *
+        (kv_bytes_per_element(key_type) + kv_bytes_per_element(value_type));
+    return (jlong)bytes;
 }
 
 // ---------------------------------------------------------------------------

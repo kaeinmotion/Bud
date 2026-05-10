@@ -35,7 +35,7 @@ class FlutterLlama {
   String? get modelPath => _modelPath;
 
   /// Initialize and load a GGUF model
-  /// 
+  ///
   /// Returns true if successful, false otherwise
   Future<bool> loadModel(LlamaConfig config) async {
     try {
@@ -50,7 +50,7 @@ class FlutterLlama {
 
       _isModelLoaded = result ?? false;
       _isInitialized = _isModelLoaded;
-      
+
       if (_isModelLoaded) {
         _modelPath = config.modelPath;
         if (kDebugMode) {
@@ -75,7 +75,7 @@ class FlutterLlama {
   }
 
   /// Generate text from a prompt
-  /// 
+  ///
   /// Returns [LlamaResponse] with generated text and metadata
   Future<LlamaResponse> generate(GenerationParams params) async {
     if (!_isModelLoaded) {
@@ -97,7 +97,7 @@ class FlutterLlama {
       }
 
       final response = LlamaResponse.fromMap(Map<String, dynamic>.from(result));
-      
+
       if (kDebugMode) {
         print('[FlutterLlama] Generated: $response');
       }
@@ -112,7 +112,7 @@ class FlutterLlama {
   }
 
   /// Generate text as a stream (token by token)
-  /// 
+  ///
   /// Returns Stream of strings (individual tokens)
   Stream<String> generateStream(GenerationParams params) async* {
     if (!_isModelLoaded) {
@@ -126,12 +126,16 @@ class FlutterLlama {
 
       // Set up event channel for streaming
       const eventChannel = EventChannel('flutter_llama/stream');
-      
+      final sessionId = DateTime.now().microsecondsSinceEpoch.toString();
+      final args = params.toMap()..['sessionId'] = sessionId;
+
       // Send generation request
-      await _channel.invokeMethod('generateStream', params.toMap());
+      await _channel.invokeMethod('generateStream', args);
 
       // Listen to token stream
-      await for (final token in eventChannel.receiveBroadcastStream()) {
+      await for (final token in eventChannel.receiveBroadcastStream({
+        'sessionId': sessionId,
+      })) {
         if (token is String) {
           yield token;
         }
@@ -152,10 +156,10 @@ class FlutterLlama {
       }
 
       await _channel.invokeMethod<void>('unloadModel');
-      
+
       _isModelLoaded = false;
       _modelPath = null;
-      
+
       if (kDebugMode) {
         print('[FlutterLlama] Model unloaded successfully');
       }
@@ -177,7 +181,7 @@ class FlutterLlama {
       final result = await _channel.invokeMethod<Map<dynamic, dynamic>>(
         'getModelInfo',
       );
-      
+
       return result != null ? Map<String, dynamic>.from(result) : null;
     } catch (e) {
       if (kDebugMode) {
@@ -187,17 +191,42 @@ class FlutterLlama {
     }
   }
 
+  /// Returns the llama.cpp token count for [prompt] using the loaded model.
+  Future<int> countTokens(String prompt) async {
+    if (!_isModelLoaded) return 0;
+    try {
+      final v =
+          await _channel.invokeMethod<int>('countTokens', {'prompt': prompt});
+      return v ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   /// Returns device hardware capabilities (RAM, CPU count).
   /// Used for auto-configuring optimal model settings per device.
   Future<({int totalRamBytes, int cpuCount})> getDeviceCapabilities() async {
     try {
-      final result = await _channel.invokeMapMethod<String, dynamic>('getDeviceCapabilities');
+      final result = await _channel
+          .invokeMapMethod<String, dynamic>('getDeviceCapabilities');
       return (
         totalRamBytes: (result?['totalRamBytes'] as int?) ?? 0,
         cpuCount: (result?['cpuCount'] as int?) ?? 4,
       );
     } catch (_) {
       return const (totalRamBytes: 0, cpuCount: 4);
+    }
+  }
+
+  /// Returns live runtime health used for admission control and recovery.
+  /// Thermal states follow platform severity: 0=nominal/unknown, higher=worse.
+  Future<Map<String, dynamic>> getRuntimeHealth() async {
+    try {
+      final result =
+          await _channel.invokeMapMethod<String, dynamic>('getRuntimeHealth');
+      return result ?? const <String, dynamic>{};
+    } catch (_) {
+      return const <String, dynamic>{};
     }
   }
 
@@ -266,14 +295,14 @@ class FlutterLlama {
       await _channel.invokeMethod<void>('clearKvCache');
     } catch (_) {}
   }
-  
+
   /// Load model with automatic download from HuggingFace or Ollama
-  /// 
+  ///
   /// This method will:
   /// 1. Check if model is already downloaded
   /// 2. If not, download it from the specified source
   /// 3. Load the model into memory
-  /// 
+  ///
   /// Returns true if successful, false otherwise
   Future<bool> loadModelWithAutoDownload({
     required String modelId,
@@ -288,7 +317,7 @@ class FlutterLlama {
       if (kDebugMode) {
         print('[FlutterLlama] Loading model with auto-download: $modelId');
       }
-      
+
       // Create model manager
       final manager = ModelManager(
         modelId: modelId,
@@ -296,28 +325,29 @@ class FlutterLlama {
         variant: variant,
         specificFile: specificFile,
       );
-      
+
       // Ensure model is loaded (with auto-download if needed)
       final modelPath = await manager.ensureModelLoaded(
         onProgress: onProgress,
         autoDownload: autoDownload,
       );
-      
+
       if (kDebugMode) {
         print('[FlutterLlama] Model path: $modelPath');
       }
-      
+
       // Create config or use provided one
-      final llamaConfig = config ?? LlamaConfig(
-        modelPath: modelPath,
-        nThreads: 8,
-        nGpuLayers: -1, // Use all GPU layers
-        contextSize: 2048,
-        batchSize: 512,
-        useGpu: true,
-        verbose: false,
-      );
-      
+      final llamaConfig = config ??
+          LlamaConfig(
+            modelPath: modelPath,
+            nThreads: 8,
+            nGpuLayers: -1, // Use all GPU layers
+            contextSize: 2048,
+            batchSize: 512,
+            useGpu: true,
+            verbose: false,
+          );
+
       // Load model into llama.cpp
       return await loadModel(llamaConfig.copyWith(modelPath: modelPath));
     } catch (e) {
@@ -327,9 +357,9 @@ class FlutterLlama {
       return false;
     }
   }
-  
+
   /// Load preset model with automatic download
-  /// 
+  ///
   /// Convenience method for loading predefined models
   Future<bool> loadPresetModel({
     required PresetModel preset,
@@ -346,8 +376,3 @@ class FlutterLlama {
     );
   }
 }
-
-
-
-
-

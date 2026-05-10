@@ -31,6 +31,7 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     // Stored when generateStream fires before Dart subscribes to EventChannel.
     // Generation starts in onListen once the event sink is available.
     private var pendingStreamArgs: [String: Any]?
+    private var activeStreamSessionId: String?
 
     // MARK: - Core ML backend
     let coreML = CoreMLLLM()
@@ -112,10 +113,19 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             unloadModel(result: result)
         case "getModelInfo":
             getModelInfo(result: result)
+        case "countTokens":
+            let args = call.arguments as? [String: Any]
+            let prompt = args?["prompt"] as? String ?? ""
+            let count = prompt.withCString { cPrompt in
+                llama_count_tokens(cPrompt)
+            }
+            result(Int(count))
         case "stopGeneration":
             stopGeneration(result: result)
         case "getDeviceCapabilities":
             getDeviceCapabilities(result: result)
+        case "getRuntimeHealth":
+            getRuntimeHealth(result: result)
         case "getKvBytesPerToken":
             let args = call.arguments as? [String: Any]
             let keyType = Int32((args?["keyType"] as? Int) ?? 1)
@@ -248,7 +258,17 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     public func onCancel(withArguments arguments: Any?) -> FlutterError? {
         self.eventSink = nil
         shouldStop = true
+        activeStreamSessionId = nil
         return nil
+    }
+
+    private func dispatchStreamEventIfActive(_ sessionId: String?, _ send: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if sessionId == nil || self.activeStreamSessionId == sessionId {
+                send()
+            }
+        }
     }
     
     // MARK: - Load Model
@@ -429,6 +449,7 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
         shouldStop = true          // cancel any in-progress generation
         pendingStreamArgs = args   // generation starts in onListen
+        activeStreamSessionId = args["sessionId"] as? String
         result(nil)                // unblock Dart immediately
     }
 
@@ -442,11 +463,13 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             let topK           = Int32((args["topK"]           as? Int)    ?? 40)
             let maxTokens      = Int32((args["maxTokens"]      as? Int)    ?? 512)
             let repeatPenalty  = Float((args["repeatPenalty"]  as? Double) ?? 1.1)
+            let minP           = Float((args["minP"]           as? Double) ?? 0.05)
             let useMirostat    = (args["useMirostat"]    as? Bool)   ?? false
             let mirostatTau    = Float((args["mirostatTau"]    as? Double) ?? 5.0)
             let mirostatEta    = Float((args["mirostatEta"]    as? Double) ?? 0.1)
             let useDynatemp    = (args["useDynatemp"]    as? Bool)   ?? false
             let dynatempRange  = Float((args["dynatempRange"]  as? Double) ?? 0.5)
+            let sessionId      = args["sessionId"] as? String
 
             self.shouldStop = false
 
@@ -463,7 +486,7 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
             let initOk = prompt.withCString { cPrompt in
                 llama_generate_stream_init(
-                    cPrompt, temperature, topP, topK, maxTokens, repeatPenalty,
+                    cPrompt, temperature, topP, topK, maxTokens, repeatPenalty, minP,
                     useMirostat, mirostatTau, mirostatEta, useDynatemp, dynatempRange
                 )
             }
@@ -471,7 +494,18 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             guard initOk else {
                 UIApplication.shared.endBackgroundTask(self.bgTaskID)
                 self.bgTaskID = .invalid
-                DispatchQueue.main.async { eventSink(FlutterEndOfEventStream) }
+                let stopReason = llama_get_last_stop_reason()
+                let code = stopReason == 1 ? "MEMORY_PRESSURE" : "GENERATION_FAILED"
+                let message = stopReason == 1
+                    ? "Generation stopped to avoid running out of memory."
+                    : "Generation failed while preparing the prompt."
+                self.dispatchStreamEventIfActive(sessionId) {
+                    eventSink(FlutterError(
+                        code: code,
+                        message: message,
+                        details: nil
+                    ))
+                }
                 return
             }
 
@@ -480,6 +514,7 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             var lastFlush = DispatchTime.now()
             var completedNaturally = false
             var tokenCount = 0
+            var thermalStop = false
 
             var throttled = false
             while !self.shouldStop {
@@ -491,7 +526,9 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                 if tokenCount % 20 == 0 {
                     switch ProcessInfo.processInfo.thermalState {
                     case .critical:
+                        thermalStop = true
                         self.shouldStop = true
+                        llama_stop_generation()
                     case .serious where !throttled:
                         llama_set_n_threads_hint(max(1, self.loadedNThreads / 2))
                         throttled = true
@@ -511,10 +548,10 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
                         let toSend = batch
                         batch = ""
                         lastFlush = now
-                        DispatchQueue.main.async { eventSink(toSend) }
+                        self.dispatchStreamEventIfActive(sessionId) { eventSink(toSend) }
                     }
                 } else {
-                    completedNaturally = true
+                    completedNaturally = llama_get_last_stop_reason() == 0
                     break
                 }
             }
@@ -526,11 +563,41 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             if completedNaturally {
                 if !batch.isEmpty {
                     let toSend = batch
-                    DispatchQueue.main.async { eventSink(toSend) }
+                    self.dispatchStreamEventIfActive(sessionId) { eventSink(toSend) }
                 }
                 llama_generate_stream_end()
-                DispatchQueue.main.async { eventSink(FlutterEndOfEventStream) }
+                self.dispatchStreamEventIfActive(sessionId) { eventSink(FlutterEndOfEventStream) }
             } else {
+                let stopReason = llama_get_last_stop_reason()
+                if stopReason == 1 {
+                    if !batch.isEmpty {
+                        let toSend = batch
+                        self.dispatchStreamEventIfActive(sessionId) { eventSink(toSend) }
+                    }
+                    self.dispatchStreamEventIfActive(sessionId) {
+                        eventSink(FlutterError(
+                            code: "MEMORY_PRESSURE",
+                            message: "Generation stopped to avoid running out of memory.",
+                            details: nil
+                        ))
+                    }
+                } else if stopReason == 2 || thermalStop {
+                    if !batch.isEmpty {
+                        let toSend = batch
+                        self.dispatchStreamEventIfActive(sessionId) { eventSink(toSend) }
+                    }
+                    let code = thermalStop ? "THERMAL_PRESSURE" : "GENERATION_FAILED"
+                    let message = thermalStop
+                        ? "Generation stopped because the device reached critical thermal pressure."
+                        : "Generation failed inside the native decoder."
+                    self.dispatchStreamEventIfActive(sessionId) {
+                        eventSink(FlutterError(
+                            code: code,
+                            message: message,
+                            details: nil
+                        ))
+                    }
+                }
                 llama_generate_stream_end()
             }
 
@@ -586,6 +653,19 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         result([
             "totalRamBytes": totalRam,
             "cpuCount": cpuCount,
+        ])
+    }
+
+    private func getRuntimeHealth(result: @escaping FlutterResult) {
+        result([
+            "platform": "ios",
+            "totalRamBytes": Int64(ProcessInfo.processInfo.physicalMemory),
+            "availableMemoryBytes": Int64(llama_get_available_memory()),
+            "cpuCount": Int32(ProcessInfo.processInfo.processorCount),
+            "lowMemory": llama_get_available_memory() < 220_000_000,
+            "lowPowerMode": ProcessInfo.processInfo.isLowPowerModeEnabled,
+            "thermalState": ProcessInfo.processInfo.thermalState.rawValue,
+            "androidGpuSupported": false,
         ])
     }
 
@@ -929,6 +1009,7 @@ func llama_generate_stream_init(
     _ topK: Int32,
     _ maxTokens: Int32,
     _ repeatPenalty: Float,
+    _ minP: Float,
     _ useMirostat: Bool,
     _ mirostatTau: Float,
     _ mirostatEta: Float,
@@ -945,12 +1026,18 @@ func llama_generate_stream_next(
 @_silgen_name("llama_generate_stream_end")
 func llama_generate_stream_end()
 
+@_silgen_name("llama_get_last_stop_reason")
+func llama_get_last_stop_reason() -> Int32
+
 @_silgen_name("llama_get_model_info")
 func llama_get_model_info(
     _ nParams: UnsafeMutablePointer<Int64>,
     _ nLayers: UnsafeMutablePointer<Int32>,
     _ contextSize: UnsafeMutablePointer<Int32>
 )
+
+@_silgen_name("llama_count_tokens")
+func llama_count_tokens(_ prompt: UnsafePointer<CChar>) -> Int32
 
 @_silgen_name("llama_free_model")
 func llama_cpp_bridge_free_model()

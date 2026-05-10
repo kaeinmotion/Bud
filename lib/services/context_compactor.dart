@@ -35,6 +35,10 @@ class ContextCompactor {
     }
 
     final questionRx = RegExp(r'.+\?\s*$');
+    final durableRx = RegExp(
+      r'\b(remember|prefer|preference|my name is|call me|i like|i want|decision|decided|todo|follow up|deadline)\b',
+      caseSensitive: false,
+    );
     final codeFence = RegExp(r'```[\s\S]*?```');
     final entityRx =
         RegExp(r'\b([A-Z][A-Za-z0-9]{2,}(?:\s+[A-Z][A-Za-z0-9]{2,}){0,3})\b');
@@ -51,7 +55,8 @@ class ContextCompactor {
       // Code fences first — preserved verbatim, capped per fence.
       for (final m in codeFence.allMatches(body)) {
         final block = m.group(0)!;
-        final clip = block.length > 220 ? '${block.substring(0, 220)}…```' : block;
+        final clip =
+            block.length > 220 ? '${block.substring(0, 220)}…```' : block;
         add('$tag(code): $clip');
       }
 
@@ -59,6 +64,9 @@ class ContextCompactor {
       for (final raw in body.split('\n')) {
         final line = raw.trim();
         if (line.isEmpty) continue;
+        if (durableRx.hasMatch(line)) {
+          add('$tag(fact): ${_clip(line, 150)}');
+        }
         if (questionRx.hasMatch(line)) {
           add('$tag(?): ${_clip(line, 120)}');
         }

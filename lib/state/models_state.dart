@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,6 +13,9 @@ import '../services/llm_service.dart';
 import '../services/model_config_service.dart';
 import '../services/model_downloader.dart';
 import '../services/hf_api_service.dart';
+import '../services/inference_profile_service.dart';
+import '../services/inference_runtime_service.dart';
+import '../services/inference_telemetry_service.dart';
 import 'chat_state.dart';
 import 'settings_state.dart';
 
@@ -19,19 +23,24 @@ class ModelsState extends ChangeNotifier {
   // Seed model downloaded automatically on first install so new users have
   // something to chat with immediately. bartowski's 1B is small (~800 MB),
   // fast on all devices, and a reliable default for every bud persona.
-  static const _seedKey      = 'first_run_seed';
-  static const _seedModelId  = 'bartowski/Llama-3.2-1B-Instruct-GGUF';
+  static const _seedKey = 'first_run_seed';
+  static const _seedModelId = 'bartowski/Llama-3.2-1B-Instruct-GGUF';
   static const _seedFilename = 'Llama-3.2-1B-Instruct-Q4_K_M.gguf';
-  static const _seedName     = 'Llama-3.2-1B-Instruct';
-  static const _seedSize     = 800000000; // rough estimate; stream gets real size
+  static const _seedName = 'Llama-3.2-1B-Instruct';
+  static const _seedSize = 800000000; // rough estimate; stream gets real size
 
   final LlmService _llmService;
   final CoreMLService _coreMLService = CoreMLService();
-  final AudioClassifierService _audioClassifierService = AudioClassifierService();
+  final AudioClassifierService _audioClassifierService =
+      AudioClassifierService();
   final SettingsState _settings;
   final ModelDownloader _downloader = ModelDownloader();
   final HfApiService _api = HfApiService();
   final DeviceService _deviceService = DeviceService();
+  final InferenceRuntimeService _runtimeService = InferenceRuntimeService();
+  final InferenceProfileService _profileService = InferenceProfileService();
+  final InferenceTelemetryService _telemetryService =
+      InferenceTelemetryService();
 
   ChatState? _chatState;
 
@@ -273,13 +282,35 @@ class ModelsState extends ChangeNotifier {
       } else {
         final ramCompat = await _deviceService.check(model.size);
         if (ramCompat.tooLargeForRam) {
-          _error = 'Model too large for device RAM. Use a smaller quantization.';
+          _error =
+              'Model too large for device RAM. Use a smaller quantization.';
           return false;
         }
 
         final baseConfig =
             await ModelConfigService.loadOrCompute(model.filename, model.size);
-        final attempts = [baseConfig, ...ModelConfigService.fallbacks(baseConfig)];
+        final admission = await _runtimeService.admitModel(
+          model: model,
+          base: baseConfig,
+          fallbacks: ModelConfigService.fallbacks(baseConfig),
+        );
+        unawaited(_telemetryService.record({
+          'event': 'load_admission',
+          'modelId': model.modelId,
+          'filename': model.filename,
+          'modelSize': model.size,
+          'accepted': admission.accepted,
+          'reason': admission.reason,
+          'health': admission.health.toJson(),
+          'notes': admission.notes,
+          'candidateCount': admission.candidates.length,
+        }));
+        if (!admission.accepted) {
+          _error = admission.reason ?? 'Model rejected by runtime admission.';
+          return false;
+        }
+        final attempts = admission.candidates;
+        final modified = await File(model.localPath).lastModified();
 
         for (final config in attempts) {
           _settings.applyModelConfig(config);
@@ -289,35 +320,88 @@ class ModelsState extends ChangeNotifier {
             success = false;
           }
           if (success) {
+            final profileKey = _runtimeService.profileKeyFor(
+              model: model,
+              config: config,
+              backend: _llmService.actualComputeBackend,
+              actualContext: _llmService.actualContextSize,
+              actualGpuLayers: _llmService.actualGpuLayers,
+              modified: modified,
+            );
+            final benchmark = await _llmService.benchmarkLoadedModel();
+            unawaited(_profileService.recordBenchmark(
+              modelKey: profileKey,
+              contextSize: _llmService.actualContextSize,
+              backend: _llmService.actualComputeBackend,
+              gpuLayers: _llmService.actualGpuLayers,
+              healthy: benchmark.healthy,
+              timeToFirstTokenMs: benchmark.timeToFirstTokenMs,
+              totalMs: benchmark.totalMs,
+              tokensPerSec: benchmark.tokensPerSec,
+              headroomAfterBytes: benchmark.headroomAfterBytes,
+            ));
+            unawaited(_telemetryService.record({
+              'event': 'load_attempt',
+              'modelId': model.modelId,
+              'filename': model.filename,
+              'profileKey': profileKey,
+              'success': true,
+              'config': config.toJson(),
+              'actualBackend': _llmService.actualComputeBackend,
+              'actualContext': _llmService.actualContextSize,
+              'actualGpuLayers': _llmService.actualGpuLayers,
+              'benchmark': benchmark.toJson(),
+            }));
+            if (!benchmark.healthy ||
+                (benchmark.headroomAfterBytes > 0 &&
+                    benchmark.headroomAfterBytes < 96 * 1024 * 1024)) {
+              await _llmService.unloadModel();
+              success = false;
+              continue;
+            }
             // Write the tier-adjusted values that llm_service actually used
             // back into settings so the Settings screen shows real numbers.
-            _settings.contextSize      = _llmService.actualContextSize;
-            _settings.gpuLayers        = _llmService.actualGpuLayers.toDouble();
-            _settings.computeBackend   = _llmService.actualComputeBackend;
-            _settings.keyCacheType     = _llmService.actualKeyCacheType;
-            _settings.valueCacheType   = _llmService.actualKeyCacheType;
-            await ModelConfigService.save(model.filename, config.copyWith(
-              contextSize:    _llmService.actualContextSize,
-              gpuLayers:      _llmService.actualGpuLayers,
-              computeBackend: _llmService.actualComputeBackend,
-              keyCacheType:   _llmService.actualKeyCacheType,
-              valueCacheType: _llmService.actualKeyCacheType,
-              configuredAt:   DateTime.now(),
-            ));
+            _settings.contextSize = _llmService.actualContextSize;
+            _settings.gpuLayers = _llmService.actualGpuLayers.toDouble();
+            _settings.computeBackend = _llmService.actualComputeBackend;
+            _settings.keyCacheType = _llmService.actualKeyCacheType;
+            _settings.valueCacheType = _llmService.actualKeyCacheType;
+            await ModelConfigService.save(
+                model.filename,
+                config.copyWith(
+                  contextSize: _llmService.actualContextSize,
+                  gpuLayers: _llmService.actualGpuLayers,
+                  computeBackend: _llmService.actualComputeBackend,
+                  keyCacheType: _llmService.actualKeyCacheType,
+                  valueCacheType: _llmService.actualKeyCacheType,
+                  configuredAt: DateTime.now(),
+                ));
             await _settings.save();
+            _loadedPath = model.localPath;
+            _chatState?.setCurrentModelId(
+              model.modelId,
+              runtimeProfileKey: profileKey,
+            );
+            _chatState?.setCoreMLService(null);
             break;
+          } else {
+            unawaited(_telemetryService.record({
+              'event': 'load_attempt',
+              'modelId': model.modelId,
+              'filename': model.filename,
+              'success': false,
+              'config': config.toJson(),
+            }));
           }
         }
 
         if (success) {
-          _loadedPath = model.localPath;
-          _chatState?.setCurrentModelId(model.modelId);
-          _chatState?.setCoreMLService(null);
         } else {
           // Stale or corrupt model config caused all attempts to fail.
           // Delete it so the next load recomputes fresh from hardware caps.
           await ModelConfigService.delete(model.filename);
-          _error = 'Could not load model. Cached config was reset — tap Load to try again. '
+          _error =
+              'Could not load model. Cached config was reset — tap Load to try again. '
               'If it still fails, try a smaller quantization or reduce GPU layers in Settings.';
         }
       }
@@ -458,7 +542,8 @@ class ModelsState extends ChangeNotifier {
   // Skips files under 10 MB to avoid corrupt partial downloads from being registered.
   static const _minModelBytes = 10 * 1024 * 1024; // 10 MB
 
-  Future<List<LocalModel>> _recoverOrphanedModels(List<LocalModel> known) async {
+  Future<List<LocalModel>> _recoverOrphanedModels(
+      List<LocalModel> known) async {
     try {
       final base = await BudStorage.budDir;
       final knownPaths = known.map((m) => m.localPath).toSet();
@@ -488,7 +573,8 @@ class ModelsState extends ChangeNotifier {
               .split('-')
               .where((k) => k.length > 1)
               .toList();
-          final matchCount = keywords.where((k) => filenameLower.contains(k)).length;
+          final matchCount =
+              keywords.where((k) => filenameLower.contains(k)).length;
           if (matchCount >= (keywords.length * 0.6).ceil()) {
             match = cm;
             break;

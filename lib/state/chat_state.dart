@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/attachment.dart';
 import '../models/bud_persona.dart';
@@ -10,6 +13,8 @@ import '../services/context_compactor.dart';
 import '../services/conversation_store.dart';
 import '../services/core_ml_service.dart';
 import '../services/intent_prefetcher.dart';
+import '../services/inference_profile_service.dart';
+import '../services/inference_telemetry_service.dart';
 import '../services/llm_service.dart';
 import '../services/mobile_tools_service.dart';
 import '../services/remote_llm_service.dart';
@@ -23,6 +28,38 @@ class _ToolRound {
   final String assistantText;
   final String toolResult;
   const _ToolRound({required this.assistantText, required this.toolResult});
+}
+
+class _PromptBuildResult {
+  final String prompt;
+  final int tokenCount;
+  final bool compacted;
+
+  const _PromptBuildResult({
+    required this.prompt,
+    required this.tokenCount,
+    required this.compacted,
+  });
+}
+
+class _StreamRunStats {
+  final int timeToFirstTokenMs;
+  final int totalMs;
+  final int chunks;
+
+  const _StreamRunStats({
+    required this.timeToFirstTokenMs,
+    required this.totalMs,
+    required this.chunks,
+  });
+
+  _StreamRunStats merge(_StreamRunStats other) => _StreamRunStats(
+        timeToFirstTokenMs: timeToFirstTokenMs > 0
+            ? timeToFirstTokenMs
+            : other.timeToFirstTokenMs,
+        totalMs: totalMs + other.totalMs,
+        chunks: chunks + other.chunks,
+      );
 }
 
 enum MessageRole { user, assistant }
@@ -87,6 +124,9 @@ class ChatState extends ChangeNotifier {
   final LlmService _llmService;
   final SettingsState _settings;
   final RemoteLlmService _remoteLlmService = RemoteLlmService();
+  final InferenceProfileService _profileService = InferenceProfileService();
+  final InferenceTelemetryService _telemetryService =
+      InferenceTelemetryService();
   CoreMLService? _coreMLService;
   AudioClassifierService? _audioClassifierService;
 
@@ -102,6 +142,7 @@ class ChatState extends ChangeNotifier {
   String? _activeConversationId;
   DateTime? _activeConversationCreatedAt;
   String? _currentModelId;
+  String? _currentRuntimeProfileKey;
 
   // How many non-streaming messages have already been written to SQLite.
   // Only messages at index >= this value are new and need to be appended.
@@ -117,6 +158,9 @@ class ChatState extends ChangeNotifier {
 
   // Opt-3: skill block cache
   String? _cachedSkillBlock;
+  final LinkedHashMap<String, int> _tokenCountCache =
+      LinkedHashMap<String, int>();
+  String? _lastPromptReuseKey;
 
   // Opt-5: unmodifiable messages view cache
   List<ChatMessage>? _messagesView;
@@ -153,7 +197,8 @@ class ChatState extends ChangeNotifier {
     _init();
   }
 
-  List<ChatMessage> get messages => _messagesView ??= List.unmodifiable(_messages);
+  List<ChatMessage> get messages =>
+      _messagesView ??= List.unmodifiable(_messages);
   List<ConversationSummary> get history => List.unmodifiable(_history);
   bool get isGenerating => _isGenerating;
   String? get error => _error;
@@ -170,7 +215,10 @@ class ChatState extends ChangeNotifier {
   bool get isAudioClassifier => _audioClassifierService?.isLoaded == true;
   AudioClassifierService? get audioClassifierService => _audioClassifierService;
 
-  void setCurrentModelId(String? modelId) => _currentModelId = modelId;
+  void setCurrentModelId(String? modelId, {String? runtimeProfileKey}) {
+    _currentModelId = modelId;
+    _currentRuntimeProfileKey = runtimeProfileKey;
+  }
 
   void setCoreMLService(CoreMLService? svc) {
     _coreMLService = svc;
@@ -205,7 +253,8 @@ class ChatState extends ChangeNotifier {
     _summarySeq = ss.summarySeq;
   }
 
-  void addClassificationResult(List<ClassificationResult> results, {String? source}) {
+  void addClassificationResult(List<ClassificationResult> results,
+      {String? source}) {
     // User bubble — shows what was submitted for classification.
     final label = source != null
         ? source.split('/').last.split('\\').last // basename only
@@ -263,9 +312,9 @@ class ChatState extends ChangeNotifier {
       if (attachment.isDocument) {
         final raw = attachment.extractedText ?? '';
         if (raw.trim().isNotEmpty) {
-          final truncated = _truncateContext(
-              raw,
-              contextChars: (_llmService.contextSize * 3).clamp(4000, 24000));
+          final truncated = _truncateContext(raw,
+              contextChars:
+                  _attachmentContextChars(minChars: 600, maxChars: 24000));
           contextText =
               '[Document: ${attachment.fileName}]\n$truncated\n[End of document]';
         } else {
@@ -283,12 +332,14 @@ class ChatState extends ChangeNotifier {
           // the user to describe it.
           final ocr = attachment.extractedText?.trim() ?? '';
           if (ocr.isNotEmpty) {
-            final ocrTruncated = _truncateContext(
-                ocr,
-                contextChars: (_llmService.contextSize * 3).clamp(1200, 12000));
-            contextText = '[Image: ${attachment.fileName}]\n$ocrTruncated\n[End of image text]';
+            final ocrTruncated = _truncateContext(ocr,
+                contextChars:
+                    _attachmentContextChars(minChars: 400, maxChars: 12000));
+            contextText =
+                '[Image: ${attachment.fileName}]\n$ocrTruncated\n[End of image text]';
           } else {
-            contextText = '[Image: ${attachment.fileName} — no readable text detected. Ask the user what they want to know about it.]';
+            contextText =
+                '[Image: ${attachment.fileName} — no readable text detected. Ask the user what they want to know about it.]';
           }
         }
       }
@@ -317,12 +368,37 @@ class ChatState extends ChangeNotifier {
     notifyListeners();
 
     final buffer = StringBuffer();
+    final modelKey = _currentRuntimeProfileKey ??
+        _currentModelId ??
+        _llmService.loadedPath ??
+        'unknown';
+    InferenceTuning tuning = InferenceTuning.baseline;
+    var promptTokens = 0;
+    var promptCompacted = false;
+    var requestedMaxTokens =
+        activeBud?.maxResponseTokens ?? _llmService.safeMaxTokens;
+    var headroomBefore = 0;
+    var headroomAfter = 0;
+    var fillBefore = 0.0;
+    var fillAfter = 0.0;
+    var memoryPressure = false;
+    var thermalPressure = false;
+    var recoveredAfterFailure = false;
+    String? prefetchedFacts;
+    var streamStats = const _StreamRunStats(
+      timeToFirstTokenMs: 0,
+      totalMs: 0,
+      chunks: 0,
+    );
 
     try {
+      if (!isUsingRemote && !isUsingCoreML && _llmService.isLoaded) {
+        tuning = await _profileService.tuningFor(modelKey);
+      }
+
       // Pre-fetch live device data before the LLM runs — The Bud only.
       // Small models can't reliably emit tool-call JSON; injecting facts as
       // context bypasses the ReAct loop entirely for common read queries.
-      String? prefetchedFacts;
       if (!isUsingRemote && activeBud?.id == 'the_bud' && userText.isNotEmpty) {
         toolStatus.value = 'Checking your device...';
         notifyListeners();
@@ -335,25 +411,53 @@ class ChatState extends ChangeNotifier {
       // committing to prompt decode. On 4 GB devices (iPhone 11/12/SE) the kill
       // limit is ~1.35 GB; decoding a long prompt can spike past it mid-decode.
       // Clear the KV cache first if we're low — loses prefix reuse but avoids crash.
-      if (!isUsingRemote && _llmService.isLoaded) {
-        final headroom = await _llmService.getAvailableMemory();
-        if (headroom > 0 && headroom < 200 * 1024 * 1024) {
-          debugPrint('[chat] low headroom before inference (${headroom ~/ (1024*1024)} MB) — clearing KV cache');
+      if (!isUsingRemote && !isUsingCoreML && _llmService.isLoaded) {
+        headroomBefore = await _llmService.getAvailableMemory();
+        fillBefore = await _llmService.getContextFill();
+        if (_shouldClearKvBeforeRun(tuning, headroomBefore, fillBefore)) {
+          debugPrint('[chat] clearing KV before inference '
+              '(headroom=${headroomBefore ~/ (1024 * 1024)} MB '
+              'fill=${fillBefore.toStringAsFixed(2)})');
           await _llmService.clearKvCache();
+          headroomBefore = await _llmService.getAvailableMemory();
+          fillBefore = await _llmService.getContextFill();
         }
       }
 
-      final String firstPrompt = isUsingRemote
-          ? remoteText
-          : _buildPrompt(prefetchedFacts: prefetchedFacts);
-      await _streamIntoBuffer(firstPrompt, buffer, imageBase64: imageBase64);
+      final _PromptBuildResult firstPrompt = isUsingRemote
+          ? _PromptBuildResult(
+              prompt: remoteText,
+              tokenCount: 0,
+              compacted: false,
+            )
+          : await _buildPromptFitting(
+              prefetchedFacts: prefetchedFacts,
+              tuning: tuning,
+            );
+      promptTokens = firstPrompt.tokenCount;
+      promptCompacted = firstPrompt.compacted;
+      requestedMaxTokens =
+          _adaptiveMaxTokens(tuning, headroomBefore, fillBefore);
+      if (!isUsingRemote &&
+          !isUsingCoreML &&
+          _shouldClearKvForPrompt(firstPrompt.prompt, fillBefore)) {
+        await _llmService.clearKvCache();
+        fillBefore = 0.0;
+      }
+      streamStats = await _streamIntoBuffer(
+        firstPrompt.prompt,
+        buffer,
+        imageBase64: imageBase64,
+        maxTokensOverride: requestedMaxTokens,
+      );
 
       // Tool-calling loop — works for all buds with skills, and The Bud for write ops.
       final hasSkills = _activeSkills.isNotEmpty;
-      final isTheBud  = _activeBud?.id == 'the_bud';
+      final isTheBud = _activeBud?.id == 'the_bud';
       if (!_stopRequested && !isUsingRemote && (isTheBud || hasSkills)) {
         final toolRounds = <_ToolRound>[];
-        for (int i = 0; i < 5; i++) {
+        final maxToolRounds = _llmService.contextSize <= 512 ? 1 : 5;
+        for (int i = 0; i < maxToolRounds; i++) {
           final rawResponse = _stripStopTokens(buffer.toString());
           final toolCall = MobileToolsService.parse(rawResponse);
           if (toolCall == null) break;
@@ -364,27 +468,79 @@ class ChatState extends ChangeNotifier {
 
           // Try built-in tools first, then fall back to user-defined skills.
           final skillResult = hasSkills
-              ? await SkillService.execute(_activeSkills, toolCall.name, toolCall.params)
+              ? await SkillService.execute(
+                  _activeSkills, toolCall.name, toolCall.params)
               : null;
-          final result = skillResult ?? await MobileToolsService.execute(toolCall);
+          final result =
+              skillResult ?? await MobileToolsService.execute(toolCall);
 
-          toolRounds.add(_ToolRound(assistantText: rawResponse, toolResult: result));
+          toolRounds
+              .add(_ToolRound(assistantText: rawResponse, toolResult: result));
 
           if (_stopRequested) break;
 
           buffer.clear();
           toolStatus.value = null;
-          await _streamIntoBuffer(
-              _buildPrompt(toolRounds: toolRounds, prefetchedFacts: prefetchedFacts),
-              buffer);
+          final toolPrompt = await _buildPromptFitting(
+            toolRounds: toolRounds,
+            prefetchedFacts: prefetchedFacts,
+            tuning: tuning,
+          );
+          promptTokens = toolPrompt.tokenCount;
+          promptCompacted = promptCompacted || toolPrompt.compacted;
+          final toolFill = await _llmService.getContextFill();
+          if (_shouldClearKvForPrompt(toolPrompt.prompt, toolFill)) {
+            await _llmService.clearKvCache();
+            fillBefore = 0.0;
+          } else {
+            fillBefore = toolFill;
+          }
+          streamStats = streamStats.merge(await _streamIntoBuffer(
+            toolPrompt.prompt,
+            buffer,
+            maxTokensOverride: requestedMaxTokens,
+          ));
           if (_stopRequested) break;
         }
         toolStatus.value = null;
       }
     } catch (e) {
-      final msg = e.toString().replaceFirst('Exception: ', '');
-      if (!msg.contains('cancel') && !msg.contains('Cancel')) {
-        _error = msg;
+      final platformCode = e is PlatformException ? e.code : null;
+      thermalPressure = platformCode == 'THERMAL_PRESSURE';
+      memoryPressure = platformCode == 'MEMORY_PRESSURE' || thermalPressure;
+
+      if (_shouldRetryLocalGeneration(e, buffer)) {
+        try {
+          debugPrint('[chat] retrying failed generation with emergency prompt');
+          recoveredAfterFailure = true;
+          memoryPressure = true;
+          buffer.clear();
+          await _llmService.clearKvCache();
+          requestedMaxTokens = math.max(16, (requestedMaxTokens * 0.5).round());
+          final retryPrompt = _buildPrompt(
+            prefetchedFacts: prefetchedFacts,
+            forceMinimal: true,
+            emergencyMinimal: true,
+          );
+          promptTokens = await _countTokensCached(retryPrompt);
+          promptCompacted = true;
+          streamStats = await _streamIntoBuffer(
+            retryPrompt,
+            buffer,
+            maxTokensOverride: requestedMaxTokens,
+          );
+          _error = null;
+        } catch (retryError) {
+          final msg = _generationErrorMessage(retryError);
+          if (!msg.contains('cancel') && !msg.contains('Cancel')) {
+            _error = msg;
+          }
+        }
+      } else {
+        final msg = _generationErrorMessage(e);
+        if (!msg.contains('cancel') && !msg.contains('Cancel')) {
+          _error = msg;
+        }
       }
     } finally {
       _generationSub = null;
@@ -398,16 +554,23 @@ class ChatState extends ChangeNotifier {
     // Sample tok/s at end of generation — one method-channel call instead of per-token.
     if (!isUsingRemote && _llmService.isLoaded) {
       _llmService.getTokensPerSec().then((v) {
-        if (v > 0) { _tokensPerSec = v; notifyListeners(); }
+        if (v > 0) {
+          _tokensPerSec = v;
+          notifyListeners();
+        }
       });
     }
 
     final finalText = _stripStopTokens(buffer.toString());
     // Strip tool_call tags — model should never expose these in the final reply.
-    final displayText = finalText.replaceAll(
-        RegExp(r'<tool_call>.*?</tool_call>', dotAll: true), '').trim();
+    final displayText = finalText
+        .replaceAll(RegExp(r'<tool_call>.*?</tool_call>', dotAll: true), '')
+        .trim();
 
-    if (displayText.isEmpty && _error == null) {
+    if (displayText.isEmpty && _error != null) {
+      _messages.removeLast();
+      _messagesView = null;
+    } else if (displayText.isEmpty && _error == null) {
       // If the model only output a tool call but parse failed (wrong format),
       // don't show the raw XML — ask the user to try a larger model instead.
       final hadToolTag = finalText.contains('<tool_call>');
@@ -424,9 +587,63 @@ class ChatState extends ChangeNotifier {
         _error = 'No response generated. Try reloading the model.';
       }
     } else {
-      _messages[_messages.length - 1] = _messages.last
-          .copyWith(content: displayText, isStreaming: false);
+      _messages[_messages.length - 1] =
+          _messages.last.copyWith(content: displayText, isStreaming: false);
       _messagesView = null;
+    }
+
+    if (!isUsingRemote && !isUsingCoreML && _llmService.isLoaded) {
+      headroomAfter = await _llmService.getAvailableMemory();
+      fillAfter = await _llmService.getContextFill();
+      if (_shouldClearKvAfterRun(
+          tuning, headroomAfter, fillAfter, memoryPressure)) {
+        await _llmService.clearKvCache();
+        fillAfter = 0.0;
+      }
+
+      final responseTokens =
+          displayText.isEmpty ? 0 : await _countTokensCached(displayText);
+      final tps = await _llmService.getTokensPerSec();
+      unawaited(_profileService.record(InferenceRunRecord(
+        modelKey: modelKey,
+        contextSize: _llmService.contextSize,
+        backend: _llmService.actualComputeBackend,
+        gpuLayers: _llmService.actualGpuLayers,
+        promptTokens: promptTokens,
+        responseTokens: responseTokens,
+        requestedMaxTokens: requestedMaxTokens,
+        timeToFirstTokenMs: streamStats.timeToFirstTokenMs,
+        totalMs: streamStats.totalMs,
+        tokensPerSec: tps,
+        headroomBeforeBytes: headroomBefore,
+        headroomAfterBytes: headroomAfter,
+        contextFillBefore: fillBefore,
+        contextFillAfter: fillAfter,
+        compactedPrompt: promptCompacted,
+        memoryPressure: memoryPressure,
+      )));
+      unawaited(_telemetryService.record({
+        'event': 'generation',
+        'modelKey': modelKey,
+        'contextSize': _llmService.contextSize,
+        'backend': _llmService.actualComputeBackend,
+        'gpuLayers': _llmService.actualGpuLayers,
+        'promptTokens': promptTokens,
+        'responseTokens': responseTokens,
+        'requestedMaxTokens': requestedMaxTokens,
+        'ttftMs': streamStats.timeToFirstTokenMs,
+        'totalMs': streamStats.totalMs,
+        'tokensPerSec': tps,
+        'headroomBeforeBytes': headroomBefore,
+        'headroomAfterBytes': headroomAfter,
+        'contextFillBefore': fillBefore,
+        'contextFillAfter': fillAfter,
+        'compactedPrompt': promptCompacted,
+        'memoryPressure': memoryPressure,
+        'thermalPressure': thermalPressure,
+        'recoveredAfterFailure': recoveredAfterFailure,
+        'error': _error,
+      }));
     }
 
     notifyListeners();
@@ -435,12 +652,15 @@ class ChatState extends ChangeNotifier {
 
   // Streams LLM output into [buffer], updating [streamingContent] each token.
   // A 45-second no-token watchdog cancels generation if the model freezes.
-  Future<void> _streamIntoBuffer(String prompt, StringBuffer buffer,
-      {String? imageBase64}) async {
+  Future<_StreamRunStats> _streamIntoBuffer(
+    String prompt,
+    StringBuffer buffer, {
+    String? imageBase64,
+    int? maxTokensOverride,
+  }) async {
     final Stream<String> tokenStream;
     if (isUsingRemote) {
-      tokenStream = _remoteLlmService.chat(
-          prompt, remoteAddress!,
+      tokenStream = _remoteLlmService.chat(prompt, remoteAddress!,
           imageBase64: imageBase64);
     } else if (isUsingCoreML) {
       tokenStream = _coreMLService!.chat(prompt);
@@ -448,7 +668,7 @@ class ChatState extends ChangeNotifier {
       tokenStream = _llmService.chat(
         prompt,
         temperature: activeBud?.temperature,
-        maxTokens: activeBud?.maxResponseTokens,
+        maxTokens: maxTokensOverride ?? activeBud?.maxResponseTokens,
         topP: _settings.defaultTopP,
         topK: _settings.defaultTopK,
         repeatPenalty: _settings.defaultRepeatPenalty,
@@ -459,6 +679,9 @@ class ChatState extends ChangeNotifier {
     _lastStreamFlush = null;
     _generationCompleter = Completer<void>();
     Timer? watchdog;
+    final started = DateTime.now();
+    DateTime? firstTokenAt;
+    var chunks = 0;
 
     void resetWatchdog() {
       watchdog?.cancel();
@@ -476,6 +699,8 @@ class ChatState extends ChangeNotifier {
     _generationSub = tokenStream.listen(
       (token) {
         buffer.write(token);
+        chunks++;
+        firstTokenAt ??= DateTime.now();
         resetWatchdog();
         final now = DateTime.now();
         if (_lastStreamFlush == null ||
@@ -497,25 +722,64 @@ class ChatState extends ChangeNotifier {
       cancelOnError: true,
     );
     await _generationCompleter!.future;
+    final ended = DateTime.now();
+    return _StreamRunStats(
+      timeToFirstTokenMs: firstTokenAt == null
+          ? 0
+          : firstTokenAt!.difference(started).inMilliseconds,
+      totalMs: ended.difference(started).inMilliseconds,
+      chunks: chunks,
+    );
+  }
+
+  bool _shouldRetryLocalGeneration(Object error, StringBuffer buffer) {
+    if (_stopRequested || buffer.isNotEmpty) return false;
+    if (isUsingRemote || isUsingCoreML || !_llmService.isLoaded) return false;
+    if (error is PlatformException) {
+      return error.code == 'MEMORY_PRESSURE' ||
+          error.code == 'THERMAL_PRESSURE' ||
+          error.code == 'GENERATION_FAILED' ||
+          error.code == 'EXCEPTION';
+    }
+    final msg = error.toString().toLowerCase();
+    return msg.contains('stalled') ||
+        msg.contains('memory') ||
+        msg.contains('decode') ||
+        msg.contains('generation failed');
+  }
+
+  String _generationErrorMessage(Object error) {
+    if (error is PlatformException) {
+      return switch (error.code) {
+        'MEMORY_PRESSURE' =>
+          'Generation stopped to avoid running out of memory. Try a smaller model, shorter prompt, or lower context size.',
+        'THERMAL_PRESSURE' =>
+          'Generation stopped because the device is too hot. Let it cool down, lower GPU layers, or use a smaller model.',
+        'GENERATION_FAILED' =>
+          error.message ?? 'Generation failed inside the native decoder.',
+        _ => error.message ?? error.toString(),
+      };
+    }
+    return error.toString().replaceFirst('Exception: ', '');
   }
 
   static String _toolDisplayName(String toolName) => switch (toolName) {
-        'get_datetime'           => 'Checking the time...',
-        'get_battery'            => 'Checking battery...',
-        'get_storage_info'       => 'Checking storage...',
-        'get_clipboard'          => 'Reading clipboard...',
-        'set_clipboard'          => 'Copying to clipboard...',
-        'get_calendar_events'    => 'Reading your calendar...',
-        'create_calendar_event'  => 'Adding to your calendar...',
-        'get_reminders'          => 'Reading your reminders...',
-        'create_reminder'        => 'Setting a reminder...',
-        'search_contacts'        => 'Searching your contacts...',
-        'get_contact_details'    => 'Looking up contact...',
-        'web_search'             => 'Searching the web...',
-        'fetch_webpage'          => 'Reading webpage...',
-        'open_url'               => 'Opening...',
-        'get_weather'            => 'Checking the weather...',
-        _                        => 'Thinking...',
+        'get_datetime' => 'Checking the time...',
+        'get_battery' => 'Checking battery...',
+        'get_storage_info' => 'Checking storage...',
+        'get_clipboard' => 'Reading clipboard...',
+        'set_clipboard' => 'Copying to clipboard...',
+        'get_calendar_events' => 'Reading your calendar...',
+        'create_calendar_event' => 'Adding to your calendar...',
+        'get_reminders' => 'Reading your reminders...',
+        'create_reminder' => 'Setting a reminder...',
+        'search_contacts' => 'Searching your contacts...',
+        'get_contact_details' => 'Looking up contact...',
+        'web_search' => 'Searching the web...',
+        'fetch_webpage' => 'Reading webpage...',
+        'open_url' => 'Opening...',
+        'get_weather' => 'Checking the weather...',
+        _ => 'Thinking...',
       };
 
   // Incremental autosave — only new messages appended to SQLite.
@@ -530,22 +794,19 @@ class ChatState extends ChangeNotifier {
   }
 
   Future<void> _runAutosave() async {
-    final nonStreaming =
-        _messages.where((m) => !m.isStreaming).toList();
+    final nonStreaming = _messages.where((m) => !m.isStreaming).toList();
     if (nonStreaming.isEmpty) return;
 
     _activeConversationCreatedAt ??= DateTime.now();
-    _activeConversationId ??=
-        DateTime.now().millisecondsSinceEpoch.toString();
+    _activeConversationId ??= DateTime.now().millisecondsSinceEpoch.toString();
 
     final id = _activeConversationId!;
     final startSeq = _lastSavedMsgCount;
     final newMsgs = nonStreaming.sublist(startSeq);
     if (newMsgs.isEmpty && startSeq > 0) return;
 
-    final firstUser = nonStreaming
-        .where((m) => m.role == MessageRole.user)
-        .firstOrNull;
+    final firstUser =
+        nonStreaming.where((m) => m.role == MessageRole.user).firstOrNull;
     final title = firstUser == null
         ? 'Untitled'
         : firstUser.content.length > 60
@@ -663,6 +924,127 @@ class ChatState extends ChangeNotifier {
     return '${text.substring(0, contextChars)}\n[Truncated]';
   }
 
+  int _attachmentContextChars({required int minChars, required int maxChars}) {
+    final ctx = _llmService.contextSize;
+    final multiplier = ctx <= 512 ? 1.5 : 3.0;
+    return (ctx * multiplier).round().clamp(minChars, maxChars).toInt();
+  }
+
+  int _systemContextChars() {
+    final ctx = _llmService.contextSize;
+    if (ctx <= 256) return 500;
+    if (ctx <= 512) return 900;
+    return (ctx * 2).clamp(1400, 8000).toInt();
+  }
+
+  int _emergencySystemChars() {
+    final ctx = _llmService.contextSize;
+    if (ctx <= 256) return 160;
+    if (ctx <= 512) return 260;
+    return (ctx * 0.45).round().clamp(320, 900).toInt();
+  }
+
+  int _emergencyContextChars() {
+    final ctx = _llmService.contextSize;
+    if (ctx <= 256) return 220;
+    if (ctx <= 512) return 420;
+    return (ctx * 0.9).round().clamp(640, 1800).toInt();
+  }
+
+  int _emergencyUserChars() {
+    final ctx = _llmService.contextSize;
+    if (ctx <= 256) return 240;
+    if (ctx <= 512) return 520;
+    return (ctx * 0.9).round().clamp(700, 2200).toInt();
+  }
+
+  int _emergencyToolChars() {
+    final ctx = _llmService.contextSize;
+    if (ctx <= 256) return 180;
+    if (ctx <= 512) return 360;
+    return (ctx * 0.7).round().clamp(480, 1600).toInt();
+  }
+
+  Future<int> _countTokensCached(String text) async {
+    if (text.isEmpty) return 0;
+    final key = _tokenCacheKey(text);
+    final cached = _tokenCountCache.remove(key);
+    if (cached != null) {
+      _tokenCountCache[key] = cached;
+      return cached;
+    }
+    final count = await _llmService.countTokens(text);
+    if (count > 0) {
+      _tokenCountCache[key] = count;
+      while (_tokenCountCache.length > 128) {
+        _tokenCountCache.remove(_tokenCountCache.keys.first);
+      }
+    }
+    return count;
+  }
+
+  String _tokenCacheKey(String text) => '${text.length}:${text.hashCode}';
+
+  int _adaptiveMaxTokens(
+    InferenceTuning tuning,
+    int headroomBytes,
+    double contextFill,
+  ) {
+    final base = _llmService.clampMaxTokens(activeBud?.maxResponseTokens);
+    var scale = tuning.outputTokenScale;
+    if (headroomBytes > 0 && headroomBytes < 220 * 1024 * 1024) {
+      scale = math.min(scale, 0.65);
+    }
+    if (contextFill > 0.72) {
+      scale = math.min(scale, 0.75);
+    }
+    return (base * scale).round().clamp(16, base).toInt();
+  }
+
+  bool _shouldClearKvBeforeRun(
+    InferenceTuning tuning,
+    int headroomBytes,
+    double contextFill,
+  ) {
+    if (!_llmService.isLoaded) return false;
+    if (headroomBytes > 0 && headroomBytes < tuning.clearBeforeHeadroomBytes) {
+      return true;
+    }
+    if (contextFill > tuning.clearBeforeContextFill) return true;
+    return _llmService.shouldClearKvAfterGeneration && !tuning.preferKvReuse;
+  }
+
+  bool _shouldClearKvAfterRun(
+    InferenceTuning tuning,
+    int headroomBytes,
+    double contextFill,
+    bool memoryPressure,
+  ) {
+    if (memoryPressure) return true;
+    if (headroomBytes > 0 && headroomBytes < tuning.clearAfterHeadroomBytes) {
+      return true;
+    }
+    if (contextFill > tuning.clearAfterContextFill) return true;
+    return _llmService.shouldClearKvAfterGeneration && !tuning.preferKvReuse;
+  }
+
+  bool _shouldClearKvForPrompt(String prompt, double contextFill) {
+    if (!_llmService.isLoaded || contextFill <= 0.10) {
+      _lastPromptReuseKey = _promptReuseKey(prompt);
+      return false;
+    }
+    final key = _promptReuseKey(prompt);
+    final changed = _lastPromptReuseKey != null && _lastPromptReuseKey != key;
+    _lastPromptReuseKey = key;
+    return changed && contextFill > 0.25;
+  }
+
+  String _promptReuseKey(String prompt) {
+    final prefixLen = math.min(prompt.length, 2048);
+    final prefix = prompt.substring(0, prefixLen);
+    return '${prefix.length}:${prefix.hashCode}';
+  }
+
   // Tiered compaction of dropped messages. Tier 1 (extractive, fast) is used
   // until the dropped count crosses ContextCompactor.llmTierThreshold, after
   // which we fold the prefix into a persisted LLM-driven rolling summary
@@ -727,16 +1109,89 @@ class ChatState extends ChangeNotifier {
     return '$global\n\n$budPrompt';
   }
 
-  String _buildPrompt({List<_ToolRound> toolRounds = const [], String? prefetchedFacts}) {
+  Future<_PromptBuildResult> _buildPromptFitting({
+    List<_ToolRound> toolRounds = const [],
+    String? prefetchedFacts,
+    InferenceTuning tuning = InferenceTuning.baseline,
+  }) async {
+    final prompt = _buildPrompt(
+      toolRounds: toolRounds,
+      prefetchedFacts: prefetchedFacts,
+    );
+    final tokenCount = await _countTokensCached(prompt);
+    final promptBudget = (_llmService.contextSize -
+            _llmService.safeMaxTokens -
+            tuning.extraPromptReserveTokens -
+            8)
+        .clamp(32, 24000)
+        .toInt();
+    if (tokenCount <= 0 || tokenCount <= promptBudget) {
+      return _PromptBuildResult(
+        prompt: prompt,
+        tokenCount: tokenCount,
+        compacted: false,
+      );
+    }
+
+    final compact = _buildPrompt(
+      toolRounds: toolRounds,
+      prefetchedFacts: prefetchedFacts,
+      forceMinimal: true,
+    );
+    final compactTokens = await _countTokensCached(compact);
+    if (compactTokens > 0 && compactTokens <= promptBudget) {
+      debugPrint(
+        '[chat] prompt exceeded budget ($tokenCount/$promptBudget tokens); '
+        'rebuilt compact prompt ($compactTokens tokens)',
+      );
+      return _PromptBuildResult(
+        prompt: compact,
+        tokenCount: compactTokens,
+        compacted: true,
+      );
+    }
+
+    final emergency = _buildPrompt(
+      toolRounds: toolRounds,
+      prefetchedFacts: prefetchedFacts,
+      forceMinimal: true,
+      emergencyMinimal: true,
+    );
+    final emergencyTokens = await _countTokensCached(emergency);
+    final useEmergency = emergencyTokens > 0 &&
+        (compactTokens <= 0 || emergencyTokens < compactTokens);
+    debugPrint(
+      '[chat] prompt exceeded budget ($tokenCount/$promptBudget tokens); '
+      'compact=$compactTokens emergency=$emergencyTokens tokens',
+    );
+    return _PromptBuildResult(
+      prompt: useEmergency ? emergency : compact,
+      tokenCount: useEmergency ? emergencyTokens : compactTokens,
+      compacted: true,
+    );
+  }
+
+  String _buildPrompt({
+    List<_ToolRound> toolRounds = const [],
+    String? prefetchedFacts,
+    bool forceMinimal = false,
+    bool emergencyMinimal = false,
+  }) {
     final buf = StringBuffer();
     final template = _detectChatTemplate();
-    final msgs = _messages
-        .where((m) => !(m.isStreaming && m.content.isEmpty))
-        .toList();
-    // Dynamic token budget: reserve 700 tokens for system prompt + model response,
+    final msgs =
+        _messages.where((m) => !(m.isStreaming && m.content.isEmpty)).toList();
+    // Dynamic token budget: reserve enough room for the safe response cap,
     // use the rest for conversation history. Scales with the loaded context window.
     // ~3.5 chars per token is conservative for mixed English/code content.
-    final tokenBudget = (_llmService.contextSize - 700).clamp(512, 24000);
+    final maxReserve = (_llmService.contextSize * 0.55).round().clamp(64, 4096);
+    final responseReserve =
+        (_llmService.safeMaxTokens + 160).clamp(64, maxReserve);
+    final minPromptTokens = _llmService.contextSize <= 512 ? 64 : 384;
+    final availablePromptTokens = _llmService.contextSize - responseReserve;
+    final tokenBudget = availablePromptTokens <= minPromptTokens
+        ? minPromptTokens
+        : availablePromptTokens.clamp(minPromptTokens, 24000);
     final charBudget = (tokenBudget * 3.5).round();
     int charTotal = 0;
     int windowStart = msgs.length;
@@ -748,28 +1203,82 @@ class ChatState extends ChangeNotifier {
       windowStart--;
     }
     // On very small contexts keep only the last exchange to avoid overflow.
-    final keepLast = _llmService.contextSize <= 512 ? 1 : 2;
+    final keepLast = emergencyMinimal || _llmService.contextSize <= 512 ? 1 : 2;
     final minStart = msgs.length > keepLast ? msgs.length - keepLast : 0;
-    final window = msgs.sublist(windowStart.clamp(0, minStart));
+    final effectiveWindowStart =
+        forceMinimal ? minStart : windowStart.clamp(0, minStart);
+    final window = msgs.sublist(effectiveWindowStart);
     // Tiered compaction: extractive bullets always; LLM rolling summary
     // injected when dropped count crossed ContextCompactor.llmTierThreshold.
-    final dropped = msgs.sublist(0, windowStart);
-    final condensed = _compactDropped(dropped);
-    if (windowStart > 0) {
+    final dropped = msgs.sublist(0, effectiveWindowStart);
+    final condensed =
+        forceMinimal || emergencyMinimal || _llmService.contextSize <= 512
+            ? null
+            : _compactDropped(dropped);
+    if (!forceMinimal &&
+        effectiveWindowStart > 0 &&
+        _llmService.contextSize > 512) {
       _maybeUpdateRollingSummary(dropped);
     }
 
-    String effectiveContent(ChatMessage msg) => msg.contextText != null
-        ? '${msg.contextText}\n\n${msg.content}'
-        : msg.content;
+    final effectiveToolRounds = emergencyMinimal && toolRounds.length > 1
+        ? <_ToolRound>[toolRounds.last]
+        : toolRounds;
+
+    String effectiveContent(ChatMessage msg) {
+      if (!emergencyMinimal) {
+        return msg.contextText != null
+            ? '${msg.contextText}\n\n${msg.content}'
+            : msg.content;
+      }
+
+      final parts = <String>[];
+      final context = msg.contextText?.trim();
+      if (context != null && context.isNotEmpty) {
+        parts.add(_truncateContext(
+          context,
+          contextChars: _emergencyContextChars(),
+        ));
+      }
+      if (msg.content.trim().isNotEmpty) {
+        parts.add(_truncateContext(
+          msg.content,
+          contextChars: _emergencyUserChars(),
+        ));
+      }
+      return parts.join('\n\n');
+    }
+
+    String toolAssistantText(_ToolRound round) => emergencyMinimal
+        ? _truncateContext(round.assistantText, contextChars: 320)
+        : round.assistantText;
+
+    String toolResultText(_ToolRound round) => emergencyMinimal
+        ? _truncateContext(round.toolResult,
+            contextChars: _emergencyToolChars())
+        : round.toolResult;
 
     String systemBody(String? base) {
       final parts = <String>[];
-      if (base != null && base.isNotEmpty) parts.add(base);
-      if (condensed != null) parts.add('[Earlier conversation]:\n$condensed');
-      if (prefetchedFacts != null) parts.add(prefetchedFacts);
-      _cachedSkillBlock ??= SkillService.buildSystemPromptBlock(_activeSkills);
-      if (_cachedSkillBlock!.isNotEmpty) parts.add(_cachedSkillBlock!);
+      final systemBudget =
+          emergencyMinimal ? _emergencySystemChars() : _systemContextChars();
+      if (base != null && base.isNotEmpty) {
+        parts.add(_truncateContext(base, contextChars: systemBudget));
+      }
+      if (!emergencyMinimal && condensed != null) {
+        parts.add('[Earlier conversation]:\n'
+            '${_truncateContext(condensed, contextChars: systemBudget)}');
+      }
+      if (prefetchedFacts != null) {
+        parts.add(emergencyMinimal
+            ? _truncateContext(prefetchedFacts, contextChars: 480)
+            : prefetchedFacts);
+      }
+      if (!emergencyMinimal) {
+        _cachedSkillBlock ??=
+            SkillService.buildSystemPromptBlock(_activeSkills);
+        if (_cachedSkillBlock!.isNotEmpty) parts.add(_cachedSkillBlock!);
+      }
       return parts.join('\n\n');
     }
 
@@ -787,11 +1296,11 @@ class ChatState extends ChangeNotifier {
                 '${msg.content}<|eot_id|>');
           }
         }
-        for (final round in toolRounds) {
+        for (final round in effectiveToolRounds) {
           buf.write('<|start_header_id|>assistant<|end_header_id|>\n\n'
-              '${round.assistantText}<|eot_id|>'
+              '${toolAssistantText(round)}<|eot_id|>'
               '<|start_header_id|>user<|end_header_id|>\n\n'
-              '[Tool result]: ${round.toolResult}<|eot_id|>');
+              '[Tool result]: ${toolResultText(round)}<|eot_id|>');
         }
         buf.write('<|start_header_id|>assistant<|end_header_id|>\n\n');
 
@@ -819,13 +1328,18 @@ class ChatState extends ChangeNotifier {
           if (pendingUser != null) {
             buf.write('[INST] $pendingUser [/INST]');
           }
-          for (final round in toolRounds) {
-            buf.write(' ${round.assistantText}</s>'
-                '[INST] [Tool result]: ${round.toolResult} [/INST]');
+          for (final round in effectiveToolRounds) {
+            buf.write(' ${toolAssistantText(round)}</s>'
+                '[INST] [Tool result]: ${toolResultText(round)} [/INST]');
           }
         }
 
       case 'gemma':
+        final gemmaSystem = systemBody(_effectiveSystemPrompt());
+        if (gemmaSystem.isNotEmpty) {
+          buf.write('<start_of_turn>user\n$gemmaSystem<end_of_turn>\n'
+              '<start_of_turn>model\nUnderstood.<end_of_turn>\n');
+        }
         for (final msg in window) {
           if (msg.role == MessageRole.user) {
             buf.write('<start_of_turn>user\n'
@@ -835,16 +1349,17 @@ class ChatState extends ChangeNotifier {
                 '${msg.content}<end_of_turn>\n');
           }
         }
-        for (final round in toolRounds) {
+        for (final round in effectiveToolRounds) {
           buf.write('<start_of_turn>model\n'
-              '${round.assistantText}<end_of_turn>\n'
+              '${toolAssistantText(round)}<end_of_turn>\n'
               '<start_of_turn>user\n'
-              '[Tool result]: ${round.toolResult}<end_of_turn>\n');
+              '[Tool result]: ${toolResultText(round)}<end_of_turn>\n');
         }
         buf.write('<start_of_turn>model\n');
 
       default: // ChatML — Qwen, Phi-3, OpenHermes, many instruct models
-        buf.write('<|im_start|>system\n${systemBody(_effectiveSystemPrompt())}<|im_end|>\n');
+        buf.write(
+            '<|im_start|>system\n${systemBody(_effectiveSystemPrompt())}<|im_end|>\n');
         for (final msg in window) {
           if (msg.role == MessageRole.user) {
             buf.write('<|im_start|>user\n'
@@ -854,11 +1369,11 @@ class ChatState extends ChangeNotifier {
                 '${msg.content}<|im_end|>\n');
           }
         }
-        for (final round in toolRounds) {
+        for (final round in effectiveToolRounds) {
           buf.write('<|im_start|>assistant\n'
-              '${round.assistantText}<|im_end|>\n'
+              '${toolAssistantText(round)}<|im_end|>\n'
               '<|im_start|>user\n'
-              '[Tool result]: ${round.toolResult}<|im_end|>\n');
+              '[Tool result]: ${toolResultText(round)}<|im_end|>\n');
         }
         buf.write('<|im_start|>assistant\n');
     }
@@ -867,7 +1382,8 @@ class ChatState extends ChangeNotifier {
   }
 
   String _detectChatTemplate() {
-    if (_cachedTemplateForModelId == _currentModelId && _cachedTemplate != null) {
+    if (_cachedTemplateForModelId == _currentModelId &&
+        _cachedTemplate != null) {
       return _cachedTemplate!;
     }
     final id = (_currentModelId ?? '').toLowerCase();
@@ -892,8 +1408,7 @@ class ChatState extends ChangeNotifier {
     if (_isGenerating) return;
     final lastUser = _messages.lastWhere(
       (m) => m.role == MessageRole.user,
-      orElse: () =>
-          const ChatMessage(role: MessageRole.user, content: ''),
+      orElse: () => const ChatMessage(role: MessageRole.user, content: ''),
     );
     if (lastUser.content.isEmpty) return;
     final idx = _messages.lastIndexOf(lastUser);
@@ -925,8 +1440,7 @@ class ChatState extends ChangeNotifier {
     _summarySeq = 0;
     _error = null;
     notifyListeners();
-    SharedPreferences.getInstance()
-        .then((p) => p.remove('bud_active_conv_id'));
+    SharedPreferences.getInstance().then((p) => p.remove('bud_active_conv_id'));
   }
 
   /// Loads a conversation from history. Async — fetches messages from SQLite.

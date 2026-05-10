@@ -120,6 +120,7 @@ static bool g_generation_active = false;
 static int32_t g_tokens_remaining = 0;
 // Sliding window: number of prompt tokens to protect from KV eviction.
 static int32_t g_n_keep = 0;
+static int32_t g_last_stop_reason = 0; // 0=normal, 1=memory, 2=decode, 3=cancel
 // Prefix reuse: tokens from the previous full turn (prompt + generated response).
 // Lets us skip re-decoding the unchanged system-prompt prefix on each new message.
 static std::vector<llama_token> g_prev_full_tokens;
@@ -346,6 +347,23 @@ bool llama_generate(
     return true;
 }
 
+static int32_t _safe_prompt_token_budget(int32_t max_tokens) {
+    if (!g_context) return 0;
+    const int32_t n_ctx = (int32_t)llama_n_ctx(g_context);
+    const int32_t response_reserve = std::min(std::max(max_tokens, (int32_t)16), n_ctx / 3);
+    return std::max((int32_t)32, n_ctx - response_reserve - 8);
+}
+
+static void _trim_prompt_tokens_to_fit(std::vector<llama_token>& tokens, int32_t max_tokens) {
+    const int32_t budget = _safe_prompt_token_budget(max_tokens);
+    if (budget > 0 && (int32_t)tokens.size() > budget) {
+        const size_t drop = tokens.size() - (size_t)budget;
+        tokens.erase(tokens.begin(), tokens.begin() + (long)drop);
+        g_kv_valid = false;
+        bud_log("prompt exceeded context budget; dropped oldest %zu tokens", drop);
+    }
+}
+
 // Decode prompt in 256-token chunks so g_should_stop can abort a long prompt
 // mid-decode (e.g., after a memory warning fires during history re-encoding).
 // Memory is checked before each chunk — on 4 GB devices the Jetsam limit is
@@ -360,6 +378,7 @@ static bool _decode_chunked(llama_context* ctx, llama_token* tokens, int32_t n) 
         size_t headroom = jetsam_headroom();
         if (headroom < kMemAbort) {
             bud_log("_decode_chunked: abort at offset %d — headroom %zu B < %zu", off, headroom, kMemAbort);
+            g_last_stop_reason = 1;
             return false;
         }
         int32_t chunk = std::min(kChunk, n - off);
@@ -378,6 +397,7 @@ bool llama_generate_stream_init(
     int32_t top_k,
     int32_t max_tokens,
     float repeat_penalty,
+    float min_p,
     bool use_mirostat,
     float mirostat_tau,
     float mirostat_eta,
@@ -396,6 +416,7 @@ bool llama_generate_stream_init(
     g_stream_pos = 0;
     g_generation_active = false;
     g_tokens_remaining = max_tokens;
+    g_last_stop_reason = 0;
     g_stop_buf.clear();
     g_last_token_ns = 0;
     g_tokens_per_sec = 0;
@@ -414,6 +435,7 @@ bool llama_generate_stream_init(
         }
         if (headroom < kMemAbort) {
             bud_log("llama_generate_stream_init: still only %zu B headroom after KV clear — aborting", headroom);
+            g_last_stop_reason = 1;
             return false;
         }
     }
@@ -425,9 +447,12 @@ bool llama_generate_stream_init(
         g_prompt_tokens.data(), n_ctx, true, true);
     if (n < 0) {
         bud_log("llama_generate_stream_init: tokenize failed");
+        g_last_stop_reason = 2;
         return false;
     }
     g_prompt_tokens.resize(n);
+    _trim_prompt_tokens_to_fit(g_prompt_tokens, max_tokens);
+    n = (int)g_prompt_tokens.size();
     g_n_keep = (int32_t)g_prompt_tokens.size();
 
     // Prefix-reuse: skip re-decoding tokens already in the KV cache from the
@@ -450,12 +475,17 @@ bool llama_generate_stream_init(
         if (!_decode_chunked(g_context, g_prompt_tokens.data() + reuse_len, n - reuse_len)) {
             // Fallback to full decode on failure or stop signal
             bud_log("llama_generate_stream_init: suffix decode failed, retrying full");
-            if (g_should_stop) { g_kv_valid = false; return false; }
+            if (g_should_stop) {
+                g_kv_valid = false;
+                g_last_stop_reason = 3;
+                return false;
+            }
             reuse_len = 0;
             llama_memory_clear(llama_get_memory(g_context), true);
             if (!_decode_chunked(g_context, g_prompt_tokens.data(), n)) {
                 bud_log("llama_generate_stream_init: prompt decode failed");
                 g_kv_valid = false;
+                g_last_stop_reason = g_should_stop ? 3 : 2;
                 return false;
             }
         } else {
@@ -467,6 +497,7 @@ bool llama_generate_stream_init(
         if (!_decode_chunked(g_context, g_prompt_tokens.data(), n)) {
             bud_log("llama_generate_stream_init: prompt decode failed");
             g_kv_valid = false;
+            g_last_stop_reason = g_should_stop ? 3 : 2;
             return false;
         }
     }
@@ -498,7 +529,7 @@ bool llama_generate_stream_init(
             llama_sampler_chain_add(g_sampler, llama_sampler_init_temp(temperature));
         }
         llama_sampler_chain_add(g_sampler, llama_sampler_init_top_k(top_k));
-        llama_sampler_chain_add(g_sampler, llama_sampler_init_min_p(0.05f, 1));
+        llama_sampler_chain_add(g_sampler, llama_sampler_init_min_p(min_p, 1));
         llama_sampler_chain_add(g_sampler, llama_sampler_init_top_p(top_p, 1));
         llama_sampler_chain_add(g_sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
     }
@@ -524,6 +555,7 @@ bool llama_generate_stream_next(
     std::lock_guard<std::mutex> lock(g_mutex);
 
     if (!g_generation_active || g_should_stop || g_tokens_remaining <= 0) {
+        if (g_should_stop) g_last_stop_reason = 3;
         g_generation_active = false;
         return false;
     }
@@ -545,6 +577,7 @@ bool llama_generate_stream_next(
                 bud_log("memory abort: avail=%zu headroom=%zu — stopping", avail, headroom);
                 g_generation_active = false;
                 g_kv_valid = false;
+                g_last_stop_reason = 1;
                 return false;
             }
             if (guard < kMemWarn) {
@@ -552,6 +585,7 @@ bool llama_generate_stream_next(
                 llama_memory_clear(llama_get_memory(g_context), true);
                 g_kv_valid = false;
                 g_generation_active = false;
+                g_last_stop_reason = 1;
                 return false;
             }
         }
@@ -588,7 +622,11 @@ bool llama_generate_stream_next(
 
     // Convert token to string
     int n = llama_token_to_piece(g_vocab, token, output, output_size - 1, 0, true);
-    if (n < 0) { g_generation_active = false; return false; }
+    if (n < 0) {
+        g_generation_active = false;
+        g_last_stop_reason = 2;
+        return false;
+    }
     if (n < output_size) output[n] = '\0';
 
     // Rolling stop-string detection.
@@ -630,6 +668,7 @@ bool llama_generate_stream_next(
     if (llama_decode(g_context, batch) != 0) {
         g_generation_active = false;
         g_kv_valid = false;
+        g_last_stop_reason = 2;
         return false;
     }
 
@@ -659,6 +698,10 @@ void llama_generate_stream_end() {
     bud_log("llama_generate_stream_end: done");
 }
 
+int32_t llama_get_last_stop_reason() {
+    return g_last_stop_reason;
+}
+
 // Bytes per element for each GGML KV cache quantisation type.
 static float _kv_bpe(int32_t t) {
     switch (t) {
@@ -685,6 +728,14 @@ uint64_t llama_get_kv_bytes_per_token(int32_t key_type, int32_t val_type) {
     int head_dim  = (n_head > 0) ? (n_embd / n_head) : 128;
     return (uint64_t)((float)(n_layers * n_kv_head * head_dim) *
                       (_kv_bpe(key_type) + _kv_bpe(val_type)));
+}
+
+int32_t llama_count_tokens(const char* prompt) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_vocab || !prompt) return 0;
+    const int n = -llama_tokenize(g_vocab, prompt, (int)strlen(prompt),
+                                  NULL, 0, true, true);
+    return n > 0 ? n : 0;
 }
 
 // Get model information
