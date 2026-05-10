@@ -273,6 +273,16 @@ class LlmService {
     try { return await _llama.getTokensPerSec(); } catch (_) { return 0.0; }
   }
 
+  /// Bytes of headroom before the OS Jetsam kill threshold (conservative estimate).
+  Future<int> getAvailableMemory() async {
+    try { return await _llama.getAvailableMemory(); } catch (_) { return 0; }
+  }
+
+  /// Clears the KV cache to reclaim ~50% of model RAM. Next inference re-encodes prompt.
+  Future<void> clearKvCache() async {
+    try { await _llama.clearKvCache(); } catch (_) {}
+  }
+
   Stream<String> chat(
     String prompt, {
     double? temperature,

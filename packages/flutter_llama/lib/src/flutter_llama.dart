@@ -245,6 +245,27 @@ class FlutterLlama {
       }
     }
   }
+
+  /// Returns bytes remaining before the OS Jetsam kill threshold.
+  /// Returns the minimum of os_proc_available_memory and jetsam_headroom
+  /// (phys_footprint distance from device kill limit) — the more conservative signal.
+  Future<int> getAvailableMemory() async {
+    try {
+      final v = await _channel.invokeMethod<int>('getAvailableMemory');
+      return v ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Clears the KV cache without unloading the model.
+  /// Frees roughly 50% of model RAM usage. The next inference will re-encode
+  /// the full prompt (no prefix reuse). Call when memory pressure is high.
+  Future<void> clearKvCache() async {
+    try {
+      await _channel.invokeMethod<void>('clearKvCache');
+    } catch (_) {}
+  }
   
   /// Load model with automatic download from HuggingFace or Ollama
   /// 

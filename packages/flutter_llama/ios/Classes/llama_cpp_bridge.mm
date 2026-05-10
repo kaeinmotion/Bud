@@ -17,10 +17,13 @@
 #include "../../llama.cpp/include/llama.h"
 
 // Memory thresholds for proactive jetsam prevention.
-// 40 MB available: abort — crash is imminent.
-// 80 MB available: emergency KV clear to reclaim ~50% of KV memory.
-static constexpr size_t kMemAbort  = 40ULL * 1024 * 1024;
-static constexpr size_t kMemWarn   = 80ULL * 1024 * 1024;
+// These guard against both os_proc_available_memory (OS page budget) and
+// jetsam_headroom (phys_footprint distance from the device kill threshold).
+// 80 MB headroom: abort — too close to Jetsam limit to safely continue.
+// 160 MB headroom: emergency KV clear + stop to reclaim KV cache memory.
+// (Was 40/80 MB — too late to help on 4 GB devices with 1.35 GB Jetsam limit.)
+static constexpr size_t kMemAbort  = 80ULL  * 1024 * 1024;
+static constexpr size_t kMemWarn   = 160ULL * 1024 * 1024;
 
 // Returns the process physical memory footprint in bytes.
 // This is the exact value iOS Jetsam measures — far more accurate than
@@ -345,10 +348,20 @@ bool llama_generate(
 
 // Decode prompt in 256-token chunks so g_should_stop can abort a long prompt
 // mid-decode (e.g., after a memory warning fires during history re-encoding).
+// Memory is checked before each chunk — on 4 GB devices the Jetsam limit is
+// only 1.35 GB so a large prompt can push us over the limit mid-decode without
+// the per-token check in llama_generate_stream_next ever having a chance to fire.
 static bool _decode_chunked(llama_context* ctx, llama_token* tokens, int32_t n) {
     constexpr int32_t kChunk = 256;
     for (int32_t off = 0; off < n; off += kChunk) {
         if (g_should_stop) return false;
+        // Pre-chunk memory guard: abort prefill if we're close to the Jetsam limit.
+        // Use the tighter kMemAbort so we leave enough room for the decode spike.
+        size_t headroom = jetsam_headroom();
+        if (headroom < kMemAbort) {
+            bud_log("_decode_chunked: abort at offset %d — headroom %zu B < %zu", off, headroom, kMemAbort);
+            return false;
+        }
         int32_t chunk = std::min(kChunk, n - off);
         llama_batch b = llama_batch_get_one(tokens + off, chunk);
         if (llama_decode(ctx, b) != 0) return false;
@@ -386,6 +399,24 @@ bool llama_generate_stream_init(
     g_stop_buf.clear();
     g_last_token_ns = 0;
     g_tokens_per_sec = 0;
+
+    // Pre-flight memory check before committing to prompt decode.
+    // If headroom is already below kMemWarn, try clearing the KV cache to free
+    // memory before the decode — better to lose prefix-reuse than to crash.
+    // If still below kMemAbort after the clear, abort entirely.
+    {
+        size_t headroom = jetsam_headroom();
+        if (headroom < kMemWarn) {
+            bud_log("llama_generate_stream_init: low headroom %zu B — clearing KV cache before decode", headroom);
+            llama_memory_clear(llama_get_memory(g_context), true);
+            g_kv_valid = false;
+            headroom = jetsam_headroom();
+        }
+        if (headroom < kMemAbort) {
+            bud_log("llama_generate_stream_init: still only %zu B headroom after KV clear — aborting", headroom);
+            return false;
+        }
+    }
 
     // Tokenize prompt
     const int n_ctx = llama_n_ctx(g_context);

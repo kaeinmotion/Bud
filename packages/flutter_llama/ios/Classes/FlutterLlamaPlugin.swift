@@ -121,6 +121,9 @@ public class FlutterLlamaPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             let keyType = Int32((args?["keyType"] as? Int) ?? 1)
             let valType = Int32((args?["valType"] as? Int) ?? 1)
             result(Int(llama_get_kv_bytes_per_token(keyType, valType)))
+        case "clearKvCache":
+            llama_clear_kv_cache()
+            result(nil)
         case "getContextFill":
             result(Double(llama_get_context_fill_pct()))
         case "getTokensPerSec":

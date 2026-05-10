@@ -282,9 +282,14 @@ class ChatState extends ChangeNotifier {
           // tell the model the image had no readable text rather than asking
           // the user to describe it.
           final ocr = attachment.extractedText?.trim() ?? '';
-          contextText = ocr.isNotEmpty
-              ? '[Image: ${attachment.fileName}]\n$ocr\n[End of image text]'
-              : '[Image: ${attachment.fileName} — no readable text detected. Ask the user what they want to know about it.]';
+          if (ocr.isNotEmpty) {
+            final ocrTruncated = _truncateContext(
+                ocr,
+                contextChars: (_llmService.contextSize * 3).clamp(1200, 12000));
+            contextText = '[Image: ${attachment.fileName}]\n$ocrTruncated\n[End of image text]';
+          } else {
+            contextText = '[Image: ${attachment.fileName} — no readable text detected. Ask the user what they want to know about it.]';
+          }
         }
       }
     }
@@ -324,6 +329,18 @@ class ChatState extends ChangeNotifier {
         prefetchedFacts = await IntentPrefetcher.prefetch(userText);
         toolStatus.value = null;
         notifyListeners();
+      }
+
+      // Memory pre-flight for local inference — check Jetsam headroom before
+      // committing to prompt decode. On 4 GB devices (iPhone 11/12/SE) the kill
+      // limit is ~1.35 GB; decoding a long prompt can spike past it mid-decode.
+      // Clear the KV cache first if we're low — loses prefix reuse but avoids crash.
+      if (!isUsingRemote && _llmService.isLoaded) {
+        final headroom = await _llmService.getAvailableMemory();
+        if (headroom > 0 && headroom < 200 * 1024 * 1024) {
+          debugPrint('[chat] low headroom before inference (${headroom ~/ (1024*1024)} MB) — clearing KV cache');
+          await _llmService.clearKvCache();
+        }
       }
 
       final String firstPrompt = isUsingRemote

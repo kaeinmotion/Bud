@@ -1258,11 +1258,25 @@ class _InputBarState extends State<_InputBar> {
                         final ctx = context;
                         Navigator.pop(context);
                         // Small delay so the bottom sheet fully dismisses before
-                        // VNDocumentCameraViewController presents itself.
+                        // the permission dialog or scanner presents itself.
                         await Future<void>.delayed(const Duration(milliseconds: 400));
+                        // VNDocumentCameraViewController does NOT request camera
+                        // permission itself — it calls didFailWithError if the
+                        // permission was previously denied. Gate explicitly so we
+                        // can surface a useful message instead of a cryptic error.
+                        final camPerm = await Permission.camera.request();
+                        if (!camPerm.isGranted) {
+                          if (ctx.mounted) {
+                            BudToast.show(
+                              ctx,
+                              'Camera permission required for scanning. Enable it in Settings > Privacy > Camera.',
+                              isError: true,
+                              duration: const Duration(seconds: 5),
+                            );
+                          }
+                          return;
+                        }
                         try {
-                          // VNDocumentCameraViewController handles camera permission
-                          // natively — iOS shows the system dialog if needed.
                           final paths = await CunningDocumentScanner.getPictures(
                             noOfPages: 1,
                             isGalleryImportAllowed: false,
