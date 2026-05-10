@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <algorithm>
 #include <os/proc.h>
 #include <mach/mach.h>
 #include <mach/task_info.h>
@@ -174,9 +175,9 @@ bool llama_init_model(
     ggml_backend_load_all();
     bud_log("STEP 2: done");
 
-    bud_log("STEP 3: setting model params (use_gpu=%d n_gpu_layers=%d)", use_gpu, n_gpu_layers);
+    bud_log("STEP 3: setting model params (CPU-only; requested use_gpu=%d n_gpu_layers=%d)", use_gpu, n_gpu_layers);
     llama_model_params model_params = llama_model_default_params();
-    model_params.n_gpu_layers = use_gpu ? n_gpu_layers : 0;
+    model_params.n_gpu_layers = 0;
     model_params.use_mlock    = use_mlock;
     model_params.use_mmap     = use_mmap;
     bud_log("STEP 3: done (effective n_gpu_layers=%d)", model_params.n_gpu_layers);
@@ -195,14 +196,16 @@ bool llama_init_model(
 
     bud_log("STEP 6: building context params (flash_attn=%d type_k=%d type_v=%d)", flash_attn, key_cache_type, value_cache_type);
     llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx           = context_size;
-    ctx_params.n_batch         = batch_size;
-    ctx_params.n_ubatch        = physical_batch_size > 0 ? physical_batch_size : batch_size;
+    const int32_t clamped_ctx = std::max((int32_t)128, std::min(context_size, (int32_t)2048));
+    const int32_t clamped_batch = std::max((int32_t)16, std::min(batch_size, clamped_ctx));
+    ctx_params.n_ctx           = (uint32_t)clamped_ctx;
+    ctx_params.n_batch         = (uint32_t)clamped_batch;
+    ctx_params.n_ubatch        = physical_batch_size > 0
+        ? (uint32_t)std::max((int32_t)16, std::min(physical_batch_size, clamped_batch))
+        : ctx_params.n_batch;
     ctx_params.n_threads       = n_threads;
     ctx_params.n_threads_batch = n_threads;
-    ctx_params.flash_attn_type = flash_attn
-        ? LLAMA_FLASH_ATTN_TYPE_ENABLED
-        : LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     ctx_params.type_k          = (enum ggml_type)key_cache_type;
     ctx_params.type_v          = (enum ggml_type)value_cache_type;
     bud_log("STEP 6: done");
@@ -214,7 +217,7 @@ bool llama_init_model(
         g_context = llama_init_from_model(g_model, ctx_params);
         if (!g_context && attempt < 2) {
             ctx_params.n_ctx = ctx_params.n_ctx / 2;
-            if (ctx_params.n_ctx < 512) break;
+            if (ctx_params.n_ctx < 128) break;
             bud_log("STEP 7: context alloc failed; retrying with n_ctx=%d", ctx_params.n_ctx);
         }
     }
@@ -560,12 +563,9 @@ bool llama_generate_stream_next(
         return false;
     }
 
-    // Proactive jetsam prevention every 8 tokens.
-    // Dual check: os_proc_available_memory() (OS budget) AND jetsam_headroom()
-    // (footprint distance from device kill threshold).
-    // jetsam_headroom() uses task_info(TASK_VM_INFO).phys_footprint — the exact
-    // value iOS Jetsam measures. os_proc_available can be 200+ MB when headroom
-    // is already zero, so checking only one of them misses real crashes.
+    // Proactive jetsam prevention every 8 tokens. Clearing KV mid-generation
+    // invalidates positions for the active decode, so we stop cleanly and let
+    // Dart retry with a smaller prompt/output budget instead of risking a crash.
     {
         static int32_t s_mem_ticker = 0;
         if (++s_mem_ticker >= 8) {
@@ -579,12 +579,11 @@ bool llama_generate_stream_next(
                 g_kv_valid = false;
                 g_last_stop_reason = 1;
                 return false;
-            }
-            if (guard < kMemWarn) {
-                bud_log("memory warn: avail=%zu headroom=%zu — clearing KV", avail, headroom);
+            } else if (guard < kMemWarn) {
+                bud_log("memory warn: avail=%zu headroom=%zu — clearing KV and stopping", avail, headroom);
                 llama_memory_clear(llama_get_memory(g_context), true);
-                g_kv_valid = false;
                 g_generation_active = false;
+                g_kv_valid = false;
                 g_last_stop_reason = 1;
                 return false;
             }

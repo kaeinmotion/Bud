@@ -12,13 +12,20 @@ import '../services/audio_classifier_service.dart';
 import '../services/context_compactor.dart';
 import '../services/conversation_store.dart';
 import '../services/core_ml_service.dart';
+import '../services/crash_recovery_manager.dart';
+import '../services/document_context_manager.dart';
 import '../services/intent_prefetcher.dart';
+import '../services/context_budget_manager.dart';
 import '../services/inference_profile_service.dart';
+import '../services/inference_scheduler.dart';
 import '../services/inference_telemetry_service.dart';
 import '../services/llm_service.dart';
 import '../services/mobile_tools_service.dart';
+import '../services/output_budget_manager.dart';
 import '../services/remote_llm_service.dart';
+import '../services/runtime_guard.dart';
 import '../services/skill_service.dart';
+import '../models/inference_safety.dart';
 import '../models/bud_skill.dart';
 import '../state/settings_state.dart';
 
@@ -124,6 +131,13 @@ class ChatState extends ChangeNotifier {
   final LlmService _llmService;
   final SettingsState _settings;
   final RemoteLlmService _remoteLlmService = RemoteLlmService();
+  final DocumentContextManager _documentContextManager =
+      const DocumentContextManager();
+  final ContextBudgetManager _contextBudgetManager =
+      const ContextBudgetManager();
+  final OutputBudgetManager _outputBudgetManager = const OutputBudgetManager();
+  final CrashRecoveryManager _crashRecovery = CrashRecoveryManager.instance;
+  final RuntimeGuard _runtimeGuard = const RuntimeGuard();
   final InferenceProfileService _profileService = InferenceProfileService();
   final InferenceTelemetryService _telemetryService =
       InferenceTelemetryService();
@@ -312,14 +326,34 @@ class ChatState extends ChangeNotifier {
       if (attachment.isDocument) {
         final raw = attachment.extractedText ?? '';
         if (raw.trim().isNotEmpty) {
-          final truncated = _truncateContext(raw,
-              contextChars:
-                  _attachmentContextChars(minChars: 600, maxChars: 24000));
-          contextText =
-              '[Document: ${attachment.fileName}]\n$truncated\n[End of document]';
+          final docContext = _documentContextManager.buildContext(
+            fileName: attachment.fileName,
+            extractedText: raw,
+            query: userText,
+            maxChars: _attachmentContextChars(minChars: 600, maxChars: 24000),
+          );
+          contextText = docContext.contextText;
+          unawaited(_telemetryService.record({
+            'event': 'document_context_selected',
+            'filename': attachment.fileName,
+            'rawChars': docContext.rawChars,
+            'includedChars': docContext.includedChars,
+            'totalChunks': docContext.totalChunks,
+            'selectedChunks': docContext.selectedChunks,
+            'truncated': docContext.truncated,
+          }));
         } else {
-          contextText =
-              '[Document: ${attachment.fileName}]\n[Text could not be extracted from this file — it may be a scanned image PDF or an unsupported format. Ask the user to paste the relevant content directly.]\n[End of document]';
+          contextText = _documentContextManager
+              .buildContext(
+                fileName: attachment.fileName,
+                extractedText: raw,
+                query: userText,
+                maxChars: _attachmentContextChars(
+                  minChars: 600,
+                  maxChars: 24000,
+                ),
+              )
+              .contextText;
         }
       } else if (attachment.isImage) {
         if (isUsingRemote) {
@@ -367,6 +401,18 @@ class ChatState extends ChangeNotifier {
     _error = null;
     notifyListeners();
 
+    const schedulerTask = 'chat_generation';
+    if (!InferenceScheduler.instance.tryStart(schedulerTask)) {
+      if (_messages.isNotEmpty && _messages.last.isStreaming) {
+        _messages.removeLast();
+        _messagesView = null;
+      }
+      _isGenerating = false;
+      _error = 'Another AI task is still running. Try again in a moment.';
+      notifyListeners();
+      return;
+    }
+
     final buffer = StringBuffer();
     final modelKey = _currentRuntimeProfileKey ??
         _currentModelId ??
@@ -392,13 +438,22 @@ class ChatState extends ChangeNotifier {
     );
 
     try {
+      await _crashRecovery.markInferenceStarted(
+        modelId: modelKey,
+        backend: isUsingRemote
+            ? 'remote'
+            : isUsingCoreML
+                ? 'coreml'
+                : _llmService.actualComputeBackend,
+        contextSize: _llmService.contextSize,
+        batchSize: _settings.batchSize.round(),
+        gpuLayers: _llmService.actualGpuLayers,
+      );
       if (!isUsingRemote && !isUsingCoreML && _llmService.isLoaded) {
         tuning = await _profileService.tuningFor(modelKey);
       }
 
       // Pre-fetch live device data before the LLM runs — The Bud only.
-      // Small models can't reliably emit tool-call JSON; injecting facts as
-      // context bypasses the ReAct loop entirely for common read queries.
       if (!isUsingRemote && activeBud?.id == 'the_bud' && userText.isNotEmpty) {
         toolStatus.value = 'Checking your device...';
         notifyListeners();
@@ -407,17 +462,11 @@ class ChatState extends ChangeNotifier {
         notifyListeners();
       }
 
-      // Memory pre-flight for local inference — check Jetsam headroom before
-      // committing to prompt decode. On 4 GB devices (iPhone 11/12/SE) the kill
-      // limit is ~1.35 GB; decoding a long prompt can spike past it mid-decode.
-      // Clear the KV cache first if we're low — loses prefix reuse but avoids crash.
+      // Memory pre-flight — clear KV before prompt decode when headroom/fill is unsafe.
       if (!isUsingRemote && !isUsingCoreML && _llmService.isLoaded) {
         headroomBefore = await _llmService.getAvailableMemory();
         fillBefore = await _llmService.getContextFill();
         if (_shouldClearKvBeforeRun(tuning, headroomBefore, fillBefore)) {
-          debugPrint('[chat] clearing KV before inference '
-              '(headroom=${headroomBefore ~/ (1024 * 1024)} MB '
-              'fill=${fillBefore.toStringAsFixed(2)})');
           await _llmService.clearKvCache();
           headroomBefore = await _llmService.getAvailableMemory();
           fillBefore = await _llmService.getContextFill();
@@ -466,7 +515,6 @@ class ChatState extends ChangeNotifier {
           streamingContent.value = '';
           notifyListeners();
 
-          // Try built-in tools first, then fall back to user-defined skills.
           final skillResult = hasSkills
               ? await SkillService.execute(
                   _activeSkills, toolCall.name, toolCall.params)
@@ -505,6 +553,15 @@ class ChatState extends ChangeNotifier {
         toolStatus.value = null;
       }
     } catch (e) {
+      final failureKind = _runtimeGuard.classify(e);
+      if (failureKind == RuntimeFailureKind.gpu) {
+        unawaited(_crashRecovery.recordGpuFailure());
+      } else if (failureKind == RuntimeFailureKind.engine ||
+          failureKind == RuntimeFailureKind.memory ||
+          failureKind == RuntimeFailureKind.timeout ||
+          failureKind == RuntimeFailureKind.thermal) {
+        unawaited(_crashRecovery.recordRuntimeFailure());
+      }
       final platformCode = e is PlatformException ? e.code : null;
       thermalPressure = platformCode == 'THERMAL_PRESSURE';
       memoryPressure = platformCode == 'MEMORY_PRESSURE' || thermalPressure;
@@ -543,6 +600,8 @@ class ChatState extends ChangeNotifier {
         }
       }
     } finally {
+      await _crashRecovery.markCompleted();
+      InferenceScheduler.instance.finish(schedulerTask);
       _generationSub = null;
       _generationCompleter = null;
       toolStatus.value = null;
@@ -562,7 +621,6 @@ class ChatState extends ChangeNotifier {
     }
 
     final finalText = _stripStopTokens(buffer.toString());
-    // Strip tool_call tags — model should never expose these in the final reply.
     final displayText = finalText
         .replaceAll(RegExp(r'<tool_call>.*?</tool_call>', dotAll: true), '')
         .trim();
@@ -571,8 +629,6 @@ class ChatState extends ChangeNotifier {
       _messages.removeLast();
       _messagesView = null;
     } else if (displayText.isEmpty && _error == null) {
-      // If the model only output a tool call but parse failed (wrong format),
-      // don't show the raw XML — ask the user to try a larger model instead.
       final hadToolTag = finalText.contains('<tool_call>');
       if (hadToolTag) {
         _messages[_messages.length - 1] = _messages.last.copyWith(
@@ -711,7 +767,7 @@ class ChatState extends ChangeNotifier {
       },
       onDone: () {
         watchdog?.cancel();
-        streamingContent.value = buffer.toString(); // final flush
+        streamingContent.value = buffer.toString();
         _lastStreamFlush = null;
         _generationCompleter?.complete();
       },
@@ -992,13 +1048,22 @@ class ChatState extends ChangeNotifier {
   ) {
     final base = _llmService.clampMaxTokens(activeBud?.maxResponseTokens);
     var scale = tuning.outputTokenScale;
-    if (headroomBytes > 0 && headroomBytes < 220 * 1024 * 1024) {
-      scale = math.min(scale, 0.65);
+    if (headroomBytes > 0 && headroomBytes < 260 * 1024 * 1024) {
+      scale = math.min(scale, 0.60);
     }
-    if (contextFill > 0.72) {
-      scale = math.min(scale, 0.75);
+    if (contextFill > 0.60) {
+      scale = math.min(scale, 0.70);
     }
-    return (base * scale).round().clamp(16, base).toInt();
+    final pressure = headroomBytes > 0 && headroomBytes < 260 * 1024 * 1024
+        ? MemoryPressure.high
+        : MemoryPressure.low;
+    final budget = _outputBudgetManager.resolve(
+      performanceMode: PerformanceModeName.parse(_settings.performanceMode),
+      requestedTokens: (base * scale).round(),
+      memoryPressure: pressure,
+      absoluteHardCap: base,
+    );
+    return budget.maxOutputTokens;
   }
 
   bool _shouldClearKvBeforeRun(
@@ -1036,7 +1101,7 @@ class ChatState extends ChangeNotifier {
     final key = _promptReuseKey(prompt);
     final changed = _lastPromptReuseKey != null && _lastPromptReuseKey != key;
     _lastPromptReuseKey = key;
-    return changed && contextFill > 0.25;
+    return changed && contextFill > 0.20;
   }
 
   String _promptReuseKey(String prompt) {
@@ -1119,12 +1184,20 @@ class ChatState extends ChangeNotifier {
       prefetchedFacts: prefetchedFacts,
     );
     final tokenCount = await _countTokensCached(prompt);
-    final promptBudget = (_llmService.contextSize -
-            _llmService.safeMaxTokens -
-            tuning.extraPromptReserveTokens -
-            8)
-        .clamp(32, 24000)
-        .toInt();
+    final budgetDecision = _contextBudgetManager.calculate(
+      ContextBudgetRequest(
+        modelMaxContextTokens: _llmService.contextSize,
+        appMaxContextTokens: _settings.contextSize,
+        performanceMode: PerformanceModeName.parse(_settings.performanceMode),
+        memoryPressure: MemoryPressure.low,
+        requestedOutputTokens: _llmService.safeMaxTokens,
+        systemTokens: tuning.extraPromptReserveTokens,
+        toolMetadataTokens: toolRounds.isEmpty ? 0 : 64,
+        safetyBufferTokens: 8,
+        inputTokens: tokenCount,
+      ),
+    );
+    final promptBudget = budgetDecision.availableInputTokens;
     if (tokenCount <= 0 || tokenCount <= promptBudget) {
       return _PromptBuildResult(
         prompt: prompt,

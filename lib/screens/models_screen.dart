@@ -1886,6 +1886,9 @@ class _FABState extends State<_FAB> with SingleTickerProviderStateMixin {
       size: file.size,
       downloadedAt: DateTime.now(),
     ));
+    if (context.mounted) {
+      BudToast.show(context, 'Model added. Switch to Downloaded to load it.');
+    }
   }
 
   Future<void> _importZippedCoreML(BuildContext context, String zipPath, String zipName) async {
@@ -2396,9 +2399,11 @@ class _HfResultCard extends StatelessWidget {
                       onTap: busy
                           ? null
                           : () {
-                              Navigator.pop(context);
                               state.downloadBestVariant(model.id,
                                   modelName: repoName);
+                              Navigator.pop(context);
+                              BudToast.show(context,
+                                  'Downloading $repoName. Check the Downloaded tab for progress.');
                             },
                       child: Container(
                         padding: const EdgeInsets.symmetric(
@@ -2489,6 +2494,7 @@ class _RemoteModelSheetState extends State<_RemoteModelSheet> {
     final addr = _ctrl.text.trim();
     if (addr.isEmpty) return;
     context.read<SettingsState>().set((s) => s.remoteModelAddress = addr);
+    BudToast.show(context, 'Remote model saved.');
     Navigator.pop(context);
   }
 

@@ -8,14 +8,17 @@ import '../models/local_model.dart';
 import '../services/bud_storage.dart';
 import '../services/audio_classifier_service.dart';
 import '../services/core_ml_service.dart';
+import '../services/crash_recovery_manager.dart';
 import '../services/device_service.dart';
 import '../services/llm_service.dart';
 import '../services/model_config_service.dart';
 import '../services/model_downloader.dart';
 import '../services/hf_api_service.dart';
+import '../services/inference_scheduler.dart';
 import '../services/inference_profile_service.dart';
 import '../services/inference_runtime_service.dart';
 import '../services/inference_telemetry_service.dart';
+import '../services/model_safety_manager.dart';
 import 'chat_state.dart';
 import 'settings_state.dart';
 
@@ -41,6 +44,8 @@ class ModelsState extends ChangeNotifier {
   final InferenceProfileService _profileService = InferenceProfileService();
   final InferenceTelemetryService _telemetryService =
       InferenceTelemetryService();
+  final ModelSafetyManager _modelSafetyManager = const ModelSafetyManager();
+  final CrashRecoveryManager _crashRecovery = CrashRecoveryManager.instance;
 
   ChatState? _chatState;
 
@@ -71,6 +76,14 @@ class ModelsState extends ChangeNotifier {
       _compatCache[hfRepoId] ?? DeviceCompat.compatible();
 
   Future<void> init() async {
+    final history = await _crashRecovery.loadSafetyHistory();
+    if (history.previousCrashDuringGpu ||
+        history.previousCrashDuringModelLoad ||
+        history.previousCrashDuringGeneration ||
+        history.gpuFailureCount >= 2 ||
+        history.runtimeFailureCount >= 2) {
+      _settings.applyCpuSafeMode(notify: false);
+    }
     _localModels = await _readPersistedModels();
     notifyListeners();
     _triggerFirstRunDownload(); // fire-and-forget background seed
@@ -245,7 +258,20 @@ class ModelsState extends ChangeNotifier {
       return false;
     }
 
-    await _chatState?.stopGeneration();
+    if (!InferenceScheduler.instance.tryStart('model_load')) {
+      _error = 'Another AI task is still running. Try again in a moment.';
+      notifyListeners();
+      return false;
+    }
+
+    try {
+      await _chatState?.stopGeneration();
+    } catch (e) {
+      InferenceScheduler.instance.finish('model_load');
+      _error = 'Could not stop the active generation: ${e.toString()}';
+      notifyListeners();
+      return false;
+    }
 
     _error = null;
     _isLoading = true;
@@ -254,6 +280,13 @@ class ModelsState extends ChangeNotifier {
     bool success = false;
 
     try {
+      await _crashRecovery.markModelLoadStarted(
+        modelId: model.modelId,
+        backend: model.backend.name,
+        contextSize: _settings.contextSize,
+        batchSize: _settings.batchSize.round(),
+        gpuLayers: _settings.gpuLayers.round(),
+      );
       if (model.isAudioClassifier) {
         final err = await _audioClassifierService.loadModel(model.localPath);
         if (err == null) {
@@ -289,6 +322,25 @@ class ModelsState extends ChangeNotifier {
 
         final baseConfig =
             await ModelConfigService.loadOrCompute(model.filename, model.size);
+        final health = await _runtimeService.health();
+        final inspection = await _modelSafetyManager.inspect(
+          model: model,
+          config: baseConfig,
+          health: health,
+        );
+        unawaited(_telemetryService.record({
+          'event': 'model_safety_inspection',
+          'modelId': model.modelId,
+          'filename': model.filename,
+          'accepted': inspection.accepted,
+          'rejectionReason': inspection.rejectionReason,
+          'warnings': inspection.warnings,
+          'inspection': inspection.toJson(),
+        }));
+        if (!inspection.accepted) {
+          _error = inspection.rejectionReason;
+          return false;
+        }
         final admission = await _runtimeService.admitModel(
           model: model,
           base: baseConfig,
@@ -354,13 +406,13 @@ class ModelsState extends ChangeNotifier {
             }));
             if (!benchmark.healthy ||
                 (benchmark.headroomAfterBytes > 0 &&
-                    benchmark.headroomAfterBytes < 96 * 1024 * 1024)) {
+                    benchmark.headroomAfterBytes < 128 * 1024 * 1024)) {
               await _llmService.unloadModel();
               success = false;
               continue;
             }
-            // Write the tier-adjusted values that llm_service actually used
-            // back into settings so the Settings screen shows real numbers.
+            // Write the values llm_service actually used back into settings
+            // so the Settings screen shows real numbers.
             _settings.contextSize = _llmService.actualContextSize;
             _settings.gpuLayers = _llmService.actualGpuLayers.toDouble();
             _settings.computeBackend = _llmService.actualComputeBackend;
@@ -395,20 +447,21 @@ class ModelsState extends ChangeNotifier {
           }
         }
 
-        if (success) {
-        } else {
+        if (!success) {
           // Stale or corrupt model config caused all attempts to fail.
           // Delete it so the next load recomputes fresh from hardware caps.
           await ModelConfigService.delete(model.filename);
           _error =
               'Could not load model. Cached config was reset. Tap Load to try again. '
-              'If it still fails, try a smaller quantization or reduce GPU layers in Settings.';
+              'If it still fails, try a smaller quantization or a smaller model.';
         }
       }
     } catch (e) {
       _error = 'Load failed: ${e.toString().split('\n').first}';
       success = false;
     } finally {
+      await _crashRecovery.markCompleted();
+      InferenceScheduler.instance.finish('model_load');
       _isLoading = false;
       notifyListeners();
     }

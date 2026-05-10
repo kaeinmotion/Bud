@@ -265,8 +265,7 @@ class _BugReportSheetState extends State<_BugReportSheet> {
       await Supabase.instance.client.from('bug_reports').insert({
         'description': desc,
         'device_info': '${Platform.operatingSystem} ${Platform.operatingSystemVersion}',
-        'app_version': '1.0.0',
-        'notify_email': _kBugNotifyEmail,
+        'app_version': '1.0.7',
       }).timeout(const Duration(seconds: 10));
       if (mounted) setState(() { _submitting = false; _done = true; });
     } catch (e) {
