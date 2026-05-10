@@ -15,10 +15,6 @@ import '../services/model_config_service.dart';
 import '../services/model_downloader.dart';
 import '../services/hf_api_service.dart';
 import '../services/inference_scheduler.dart';
-import '../services/inference_profile_service.dart';
-import '../services/inference_runtime_service.dart';
-import '../services/inference_telemetry_service.dart';
-import '../services/model_safety_manager.dart';
 import 'chat_state.dart';
 import 'settings_state.dart';
 
@@ -40,11 +36,6 @@ class ModelsState extends ChangeNotifier {
   final ModelDownloader _downloader = ModelDownloader();
   final HfApiService _api = HfApiService();
   final DeviceService _deviceService = DeviceService();
-  final InferenceRuntimeService _runtimeService = InferenceRuntimeService();
-  final InferenceProfileService _profileService = InferenceProfileService();
-  final InferenceTelemetryService _telemetryService =
-      InferenceTelemetryService();
-  final ModelSafetyManager _modelSafetyManager = const ModelSafetyManager();
   final CrashRecoveryManager _crashRecovery = CrashRecoveryManager.instance;
 
   ChatState? _chatState;
@@ -313,56 +304,9 @@ class ModelsState extends ChangeNotifier {
           _chatState?.setCoreMLService(_coreMLService);
         }
       } else {
-        final ramCompat = await _deviceService.check(model.size);
-        if (ramCompat.tooLargeForRam) {
-          _error =
-              'Model too large for device RAM. Use a smaller quantization.';
-          return false;
-        }
-
         final baseConfig =
             await ModelConfigService.loadOrCompute(model.filename, model.size);
-        final health = await _runtimeService.health();
-        final inspection = await _modelSafetyManager.inspect(
-          model: model,
-          config: baseConfig,
-          health: health,
-        );
-        unawaited(_telemetryService.record({
-          'event': 'model_safety_inspection',
-          'modelId': model.modelId,
-          'filename': model.filename,
-          'accepted': inspection.accepted,
-          'rejectionReason': inspection.rejectionReason,
-          'warnings': inspection.warnings,
-          'inspection': inspection.toJson(),
-        }));
-        if (!inspection.accepted) {
-          _error = inspection.rejectionReason;
-          return false;
-        }
-        final admission = await _runtimeService.admitModel(
-          model: model,
-          base: baseConfig,
-          fallbacks: ModelConfigService.fallbacks(baseConfig),
-        );
-        unawaited(_telemetryService.record({
-          'event': 'load_admission',
-          'modelId': model.modelId,
-          'filename': model.filename,
-          'modelSize': model.size,
-          'accepted': admission.accepted,
-          'reason': admission.reason,
-          'health': admission.health.toJson(),
-          'notes': admission.notes,
-          'candidateCount': admission.candidates.length,
-        }));
-        if (!admission.accepted) {
-          _error = admission.reason ?? 'Model rejected by runtime admission.';
-          return false;
-        }
-        final attempts = admission.candidates;
-        final modified = await File(model.localPath).lastModified();
+        final attempts = [baseConfig, ...ModelConfigService.fallbacks(baseConfig)];
 
         for (final config in attempts) {
           _settings.applyModelConfig(config);
@@ -372,47 +316,6 @@ class ModelsState extends ChangeNotifier {
             success = false;
           }
           if (success) {
-            final profileKey = _runtimeService.profileKeyFor(
-              model: model,
-              config: config,
-              backend: _llmService.actualComputeBackend,
-              actualContext: _llmService.actualContextSize,
-              actualGpuLayers: _llmService.actualGpuLayers,
-              modified: modified,
-            );
-            final benchmark = await _llmService.benchmarkLoadedModel();
-            unawaited(_profileService.recordBenchmark(
-              modelKey: profileKey,
-              contextSize: _llmService.actualContextSize,
-              backend: _llmService.actualComputeBackend,
-              gpuLayers: _llmService.actualGpuLayers,
-              healthy: benchmark.healthy,
-              timeToFirstTokenMs: benchmark.timeToFirstTokenMs,
-              totalMs: benchmark.totalMs,
-              tokensPerSec: benchmark.tokensPerSec,
-              headroomAfterBytes: benchmark.headroomAfterBytes,
-            ));
-            unawaited(_telemetryService.record({
-              'event': 'load_attempt',
-              'modelId': model.modelId,
-              'filename': model.filename,
-              'profileKey': profileKey,
-              'success': true,
-              'config': config.toJson(),
-              'actualBackend': _llmService.actualComputeBackend,
-              'actualContext': _llmService.actualContextSize,
-              'actualGpuLayers': _llmService.actualGpuLayers,
-              'benchmark': benchmark.toJson(),
-            }));
-            if (!benchmark.healthy ||
-                (benchmark.headroomAfterBytes > 0 &&
-                    benchmark.headroomAfterBytes < 128 * 1024 * 1024)) {
-              await _llmService.unloadModel();
-              success = false;
-              continue;
-            }
-            // Write the values llm_service actually used back into settings
-            // so the Settings screen shows real numbers.
             _settings.contextSize = _llmService.actualContextSize;
             _settings.gpuLayers = _llmService.actualGpuLayers.toDouble();
             _settings.computeBackend = _llmService.actualComputeBackend;
@@ -430,20 +333,9 @@ class ModelsState extends ChangeNotifier {
                 ));
             await _settings.save();
             _loadedPath = model.localPath;
-            _chatState?.setCurrentModelId(
-              model.modelId,
-              runtimeProfileKey: profileKey,
-            );
+            _chatState?.setCurrentModelId(model.modelId);
             _chatState?.setCoreMLService(null);
             break;
-          } else {
-            unawaited(_telemetryService.record({
-              'event': 'load_attempt',
-              'modelId': model.modelId,
-              'filename': model.filename,
-              'success': false,
-              'config': config.toJson(),
-            }));
           }
         }
 

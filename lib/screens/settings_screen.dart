@@ -11,6 +11,7 @@ import '../app/colors.dart';
 import '../app/constants.dart';
 import '../services/bud_storage.dart';
 import '../services/conversation_store.dart';
+import '../services/crash_recovery_manager.dart';
 import '../state/chat_state.dart';
 import '../state/settings_state.dart';
 import '../widgets/app_drawer.dart';
@@ -64,8 +65,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         title: Text('Settings',
-            style: GoogleFonts.poppins(
-                fontSize: 17, fontWeight: FontWeight.w600)),
+            style:
+                GoogleFonts.poppins(fontSize: 17, fontWeight: FontWeight.w600)),
       ),
       drawer: const AppDrawer(active: DrawerItem.settings),
       body: Consumer<SettingsState>(
@@ -74,30 +75,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
               top: MediaQuery.of(context).padding.top + kToolbarHeight + 8,
               bottom: 40),
           children: [
-            const _SectionHeader('Model Init'),
-            _ModelInitSection(s, _contextCtrl),
-            const _SectionHeader('Generation'),
-            _GenerationSection(s),
-            const _SectionHeader('Advanced'),
-            _AdvancedSection(s),
-            const _SectionHeader('Memory'),
-            _MemorySection(s),
-            const _SectionHeader('Model Loading'),
-            _ModelLoadingSection(s),
+            const _SectionHeader('Model'),
+            _ModelSection(s, _contextCtrl),
             const _SectionHeader('App'),
             _AppSettingsSection(s),
             const _SectionHeader('Persona'),
             _PersonaSection(s),
             const _SectionHeader('API'),
             _ApiSection(s),
-            const _SectionHeader('Cache & Storage'),
-            _CacheSection(),
             const _SectionHeader('Export'),
             _ExportSection(),
+            const _SectionHeader('Cache & Storage'),
+            _CacheSection(),
             if (!kReleaseMode) const _SectionHeader('Debug'),
             if (!kReleaseMode) _DebugLogSection(),
             const _SectionHeader('Danger Zone', danger: true),
-            _DangerZoneSection(s: s, contextCtrl: _contextCtrl, onSave: () => _save(ctx, s)),
+            _DangerZoneSection(
+                s: s, contextCtrl: _contextCtrl, onSave: () => _save(ctx, s)),
           ],
         ),
       ),
@@ -313,10 +307,10 @@ class _DropdownRow extends StatelessWidget {
 
 // ── Sections ────────────────────────────────────────────────────────────────────
 
-class _ModelInitSection extends StatelessWidget {
+class _ModelSection extends StatelessWidget {
   final SettingsState s;
   final TextEditingController contextCtrl;
-  const _ModelInitSection(this.s, this.contextCtrl);
+  const _ModelSection(this.s, this.contextCtrl);
 
   @override
   Widget build(BuildContext context) {
@@ -325,26 +319,18 @@ class _ModelInitSection extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _label(context, 'Compute Backend'),
+          _label(context, 'Performance Mode'),
           const SizedBox(height: 8),
           _SegmentedRow(
-            options: const ['Auto', 'Metal', 'CPU'],
-            selected: s.computeBackend == 'auto'
-                ? 'Auto'
-                : s.computeBackend == 'metal'
-                    ? 'Metal'
-                    : 'CPU',
-            onChanged: (v) => s.set((x) => x.computeBackend = v.toLowerCase()),
+            options: const ['Stable', 'Balanced', 'Fast'],
+            selected: switch (s.performanceMode) {
+              'fast' => 'Fast',
+              'balanced' => 'Balanced',
+              _ => 'Stable',
+            },
+            onChanged: (v) => s.set((x) => x.performanceMode = v.toLowerCase()),
           ),
           const SizedBox(height: 16),
-          _SliderRow(
-            label: 'GPU Layers',
-            value: s.gpuLayers,
-            min: 0,
-            max: 100,
-            onChanged: (v) => s.set((x) => x.gpuLayers = v),
-          ),
-          const SizedBox(height: 8),
           _label(context, 'Context Size'),
           const SizedBox(height: 8),
           TextField(
@@ -354,154 +340,11 @@ class _ModelInitSection extends StatelessWidget {
                 color: BudsColors.of(context).textPrimary, fontSize: 14),
             decoration: const InputDecoration(hintText: '2048'),
           ),
-          if (Platform.isIOS) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Lower if loading fails',
-              style: GoogleFonts.poppins(
-                  color: BudsColors.of(context).textMuted, fontSize: 11),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _AdvancedSection extends StatelessWidget {
-  final SettingsState s;
-  const _AdvancedSection(this.s);
-
-  @override
-  Widget build(BuildContext context) {
-    final c = BudsColors.of(context);
-    return FloatingCard(
-      padding: EdgeInsets.zero,
-      child: Theme(
-        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          title: _label(context, 'Advanced'),
-          leading: HugeIcon(
-            icon: HugeIcons.strokeRoundedSettings02,
-            color: c.textMuted,
-            size: 20,
-          ),
-          children: [
-            _SliderRow(
-              label: 'Batch Size',
-              value: s.batchSize,
-              min: 1,
-              max: 2048,
-              divisions: 2047,
-              onChanged: (v) => s.set((x) => x.batchSize = v),
-            ),
-            _SliderRow(
-              label: 'Physical Batch Size',
-              value: s.physicalBatchSize,
-              min: 1,
-              max: 2048,
-              divisions: 2047,
-              onChanged: (v) => s.set((x) => x.physicalBatchSize = v),
-            ),
-            _SliderRow(
-              label: 'CPU Threads',
-              value: s.cpuThreads,
-              min: 1,
-              max: 16,
-              onChanged: (v) => s.set((x) => x.cpuThreads = v),
-            ),
-            _SliderRow(
-              label: 'Image Max Tokens',
-              value: s.imageMaxTokens,
-              min: 0,
-              max: 4096,
-              divisions: 256,
-              onChanged: (v) => s.set((x) => x.imageMaxTokens = v),
-            ),
-            const SizedBox(height: 8),
-            _label(context, 'Flash Attention'),
-            const SizedBox(height: 8),
-            _SegmentedRow(
-              options: const ['Auto', 'On', 'Off'],
-              selected: s.flashAttention == 'auto'
-                  ? 'Auto'
-                  : s.flashAttention == 'on'
-                      ? 'On'
-                      : 'Off',
-              onChanged: (v) =>
-                  s.set((x) => x.flashAttention = v.toLowerCase()),
-            ),
-            const SizedBox(height: 12),
-            _DropdownRow(
-              label: 'Key Cache Type',
-              value: s.keyCacheType,
-              options: kCacheTypeOptions,
-              onChanged: (v) => s.set((x) => x.keyCacheType = v),
-            ),
-            _DropdownRow(
-              label: 'Value Cache Type',
-              value: s.valueCacheType,
-              options: kCacheTypeOptions,
-              onChanged: (v) => s.set((x) => x.valueCacheType = v),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _MemorySection extends StatelessWidget {
-  final SettingsState s;
-  const _MemorySection(this.s);
-
-  @override
-  Widget build(BuildContext context) {
-    final c = BudsColors.of(context);
-    return FloatingCard(
-      padding: EdgeInsets.zero,
-      child: Column(
-        children: [
-          _SwitchRow(
-            label: 'Memory Lock',
-            value: s.useMemoryLock,
-            onChanged: (v) => s.set((x) => x.useMemoryLock = v),
-          ),
-          Divider(height: 1, color: c.border),
-          _SwitchRow(
-            label: 'Memory Mapping',
-            value: s.memoryMapping,
-            onChanged: (v) => s.set((x) => x.memoryMapping = v),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ModelLoadingSection extends StatelessWidget {
-  final SettingsState s;
-  const _ModelLoadingSection(this.s);
-
-  @override
-  Widget build(BuildContext context) {
-    final c = BudsColors.of(context);
-    return FloatingCard(
-      padding: EdgeInsets.zero,
-      child: Column(
-        children: [
-          _SwitchRow(
-            label: 'Auto Offload/Load',
-            value: s.autoOffload,
-            onChanged: (v) => s.set((x) => x.autoOffload = v),
-          ),
-          Divider(height: 1, color: c.border),
-          _SwitchRow(
-            label: 'Auto-navigate to Chat',
-            value: s.autoNavigateToChat,
-            onChanged: (v) => s.set((x) => x.autoNavigateToChat = v),
+          const SizedBox(height: 6),
+          Text(
+            'Lower this if the model fails to load',
+            style: GoogleFonts.poppins(
+                color: BudsColors.of(context).textMuted, fontSize: 11),
           ),
         ],
       ),
@@ -528,7 +371,8 @@ class _AppSettingsSection extends StatelessWidget {
                 DropdownButton<String>(
                   value: s.languageCode,
                   dropdownColor: c.surfaceHigh,
-                  style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 13),
+                  style:
+                      GoogleFonts.poppins(color: c.textPrimary, fontSize: 13),
                   underline: const SizedBox.shrink(),
                   items: kSupportedLocales
                       .map((l) => DropdownMenuItem(
@@ -548,12 +392,6 @@ class _AppSettingsSection extends StatelessWidget {
             label: 'Dark Theme',
             value: s.isDarkTheme,
             onChanged: (v) => s.set((x) => x.isDarkTheme = v),
-          ),
-          Divider(height: 1, color: c.border),
-          _SwitchRow(
-            label: 'Display Memory Usage',
-            value: s.displayMemoryUsage,
-            onChanged: (v) => s.set((x) => x.displayMemoryUsage = v),
           ),
           Divider(height: 1, color: c.border),
           _SwitchRow(
@@ -603,6 +441,12 @@ class _AppSettingsSection extends StatelessWidget {
             onChanged: (v) => s.set((x) => x.autoClearChat = v),
           ),
           Divider(height: 1, color: c.border),
+          _SwitchRow(
+            label: 'Auto-navigate to Chat',
+            value: s.autoNavigateToChat,
+            onChanged: (v) => s.set((x) => x.autoNavigateToChat = v),
+          ),
+          Divider(height: 1, color: c.border),
           InkWell(
             onTap: () => AppInfoScreen.showTerms(context),
             child: Padding(
@@ -640,54 +484,31 @@ class _ApiSection extends StatelessWidget {
             padding: const EdgeInsets.all(16),
             child: Row(
               children: [
-                HugeIcon(icon: HugeIcons.strokeRoundedKey01, color: c.textMuted, size: 20),
+                HugeIcon(
+                    icon: HugeIcons.strokeRoundedKey01,
+                    color: c.textMuted,
+                    size: 20),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _label(context, 'HuggingFace Token'),
-                      _sublabel(context, s.hfToken != null ? 'Saved' : 'Not set'),
+                      _sublabel(
+                          context, s.hfToken != null ? 'Saved' : 'Not set'),
                     ],
                   ),
                 ),
                 FilledButton(
                   onPressed: () => _showTokenSheet(context, s),
                   style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  child: Text('Set Token', style: GoogleFonts.poppins(fontSize: 13)),
-                ),
-              ],
-            ),
-          ),
-          Divider(height: 1, color: c.border),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    _label(context, 'Remote Timeout'),
-                    Text(
-                      '${s.remoteModelTimeoutSecs}s',
-                      style: GoogleFonts.poppins(
-                          color: BudsColors.primary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ),
-                Slider(
-                  value: s.remoteModelTimeoutSecs.toDouble().clamp(15.0, 120.0),
-                  min: 15,
-                  max: 120,
-                  divisions: 21,
-                  onChanged: (v) => s.set((x) => x.remoteModelTimeoutSecs = v.toInt()),
+                  child: Text('Set Token',
+                      style: GoogleFonts.poppins(fontSize: 13)),
                 ),
               ],
             ),
@@ -789,109 +610,6 @@ class _TokenSheetState extends State<_TokenSheet> {
   }
 }
 
-class _GenerationSection extends StatelessWidget {
-  final SettingsState s;
-  const _GenerationSection(this.s);
-
-  @override
-  Widget build(BuildContext context) {
-    return FloatingCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _GenerationSlider(
-            label: 'Top-P',
-            value: s.defaultTopP,
-            min: 0.0,
-            max: 1.0,
-            divisions: 100,
-            display: s.defaultTopP.toStringAsFixed(2),
-            onChanged: (v) => s.set((x) => x.defaultTopP = v),
-          ),
-          _GenerationSlider(
-            label: 'Top-K',
-            value: s.defaultTopK.toDouble(),
-            min: 1,
-            max: 100,
-            divisions: 99,
-            display: s.defaultTopK.toString(),
-            onChanged: (v) => s.set((x) => x.defaultTopK = v.toInt()),
-          ),
-          _GenerationSlider(
-            label: 'Repeat Penalty',
-            value: s.defaultRepeatPenalty,
-            min: 1.0,
-            max: 1.5,
-            divisions: 50,
-            display: s.defaultRepeatPenalty.toStringAsFixed(2),
-            onChanged: (v) => s.set((x) => x.defaultRepeatPenalty = v),
-          ),
-          _GenerationSlider(
-            label: 'Min-P',
-            value: s.defaultMinP,
-            min: 0.0,
-            max: 0.2,
-            divisions: 40,
-            display: s.defaultMinP.toStringAsFixed(3),
-            onChanged: (v) => s.set((x) => x.defaultMinP = v),
-          ),
-          const SizedBox(height: 4),
-          _sublabel(context, 'Active bud overrides these values'),
-        ],
-      ),
-    );
-  }
-}
-
-class _GenerationSlider extends StatelessWidget {
-  final String label;
-  final double value;
-  final double min;
-  final double max;
-  final int divisions;
-  final String display;
-  final ValueChanged<double> onChanged;
-
-  const _GenerationSlider({
-    required this.label,
-    required this.value,
-    required this.min,
-    required this.max,
-    required this.divisions,
-    required this.display,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            _label(context, label),
-            Text(
-              display,
-              style: GoogleFonts.poppins(
-                  color: BudsColors.primary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600),
-            ),
-          ],
-        ),
-        Slider(
-          value: value.clamp(min, max),
-          min: min,
-          max: max,
-          divisions: divisions,
-          onChanged: onChanged,
-        ),
-      ],
-    );
-  }
-}
 
 class _PersonaSection extends StatefulWidget {
   final SettingsState s;
@@ -932,11 +650,13 @@ class _PersonaSectionState extends State<_PersonaSection> {
               color: BudsColors.of(context).textMuted, fontSize: 14),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
-            borderSide: BorderSide(color: BudsColors.of(context).border, width: 0.8),
+            borderSide:
+                BorderSide(color: BudsColors.of(context).border, width: 0.8),
           ),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
-            borderSide: BorderSide(color: BudsColors.of(context).border, width: 0.8),
+            borderSide:
+                BorderSide(color: BudsColors.of(context).border, width: 0.8),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(10),
@@ -1003,7 +723,9 @@ class _ExportSection extends StatelessWidget {
     if (current.isNotEmpty) {
       allConversations.add({
         'title': 'Current',
-        'messages': current.map((m) => {'role': m.role.name, 'content': m.content}).toList(),
+        'messages': current
+            .map((m) => {'role': m.role.name, 'content': m.content})
+            .toList(),
       });
     }
     for (final conv in history) {
@@ -1011,7 +733,9 @@ class _ExportSection extends StatelessWidget {
       allConversations.add({
         'title': conv.title,
         'createdAt': conv.createdAt.toIso8601String(),
-        'messages': msgs.map((m) => {'role': m.role.name, 'content': m.content}).toList(),
+        'messages': msgs
+            .map((m) => {'role': m.role.name, 'content': m.content})
+            .toList(),
       });
     }
 
@@ -1130,7 +854,8 @@ class _DangerZoneSection extends StatelessWidget {
   final SettingsState s;
   final TextEditingController contextCtrl;
   final VoidCallback onSave;
-  const _DangerZoneSection({required this.s, required this.contextCtrl, required this.onSave});
+  const _DangerZoneSection(
+      {required this.s, required this.contextCtrl, required this.onSave});
 
   @override
   Widget build(BuildContext context) {
@@ -1143,7 +868,8 @@ class _DangerZoneSection extends StatelessWidget {
             child: FilledButton(
               onPressed: onSave,
               child: Text('Save Settings',
-                  style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.w600)),
+                  style: GoogleFonts.poppins(
+                      fontSize: 15, fontWeight: FontWeight.w600)),
             ),
           ),
           const SizedBox(height: 10),
@@ -1151,9 +877,13 @@ class _DangerZoneSection extends StatelessWidget {
             width: double.infinity,
             child: FilledButton.icon(
               style: FilledButton.styleFrom(backgroundColor: BudsColors.error),
-              icon: const HugeIcon(icon: HugeIcons.strokeRoundedRefresh, color: Colors.white, size: 18),
+              icon: const HugeIcon(
+                  icon: HugeIcons.strokeRoundedRefresh,
+                  color: Colors.white,
+                  size: 18),
               label: Text('Reset Defaults',
-                  style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w500)),
+                  style: GoogleFonts.poppins(
+                      fontSize: 14, fontWeight: FontWeight.w500)),
               onPressed: () async {
                 await s.resetToOptimal();
                 contextCtrl.text = s.contextSize.toString();
@@ -1165,10 +895,15 @@ class _DangerZoneSection extends StatelessWidget {
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF7B0000)),
-              icon: const HugeIcon(icon: HugeIcons.strokeRoundedDelete02, color: Colors.white, size: 18),
+              style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF7B0000)),
+              icon: const HugeIcon(
+                  icon: HugeIcons.strokeRoundedDelete02,
+                  color: Colors.white,
+                  size: 18),
               label: Text('Reset Everything',
-                  style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w500)),
+                  style: GoogleFonts.poppins(
+                      fontSize: 14, fontWeight: FontWeight.w500)),
               onPressed: () => _confirmResetAll(context),
             ),
           ),
@@ -1196,17 +931,24 @@ class _DangerZoneSection extends StatelessWidget {
               children: [
                 Center(
                   child: Container(
-                    width: 36, height: 4,
+                    width: 36,
+                    height: 4,
                     margin: const EdgeInsets.only(bottom: 20),
-                    decoration: BoxDecoration(color: c.border, borderRadius: BorderRadius.circular(2)),
+                    decoration: BoxDecoration(
+                        color: c.border,
+                        borderRadius: BorderRadius.circular(2)),
                   ),
                 ),
                 Text('Reset Everything?',
-                    style: GoogleFonts.poppins(color: c.textPrimary, fontSize: 17, fontWeight: FontWeight.w700)),
+                    style: GoogleFonts.poppins(
+                        color: c.textPrimary,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700)),
                 const SizedBox(height: 12),
                 Text(
                   'Deletes all models, history, and settings. Cannot be undone.',
-                  style: GoogleFonts.poppins(color: c.textMuted, fontSize: 13, height: 1.5),
+                  style: GoogleFonts.poppins(
+                      color: c.textMuted, fontSize: 13, height: 1.5),
                 ),
                 const SizedBox(height: 24),
                 Row(
@@ -1220,7 +962,8 @@ class _DangerZoneSection extends StatelessWidget {
                     const SizedBox(width: 12),
                     Expanded(
                       child: FilledButton(
-                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFF7B0000)),
+                        style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF7B0000)),
                         onPressed: () => Navigator.pop(context, true),
                         child: Text('Delete All', style: GoogleFonts.poppins()),
                       ),
